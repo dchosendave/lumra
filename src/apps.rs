@@ -1,6 +1,6 @@
 //! Installed apps, open windows and icons, all read through documented Windows calls.
 use crate::{own, win::wide};
-use std::{collections::HashMap, ffi::c_void};
+use std::{collections::{HashMap, HashSet}, ffi::c_void};
 use windows::{
     Win32::{
         Foundation::*,
@@ -27,7 +27,10 @@ pub struct Catalog {
     pub list: Vec<Entry>,
     by_id: HashMap<String, usize>,
     by_exe: HashMap<String, usize>,
+    with_words: HashSet<String>, // ids of shortcuts that start a program with arguments, such as one that opens a folder
 }
+
+const EXPLORER: &str = "Microsoft.Windows.Explorer";
 
 unsafe fn take(p: PWSTR) -> String {
     unsafe {
@@ -60,6 +63,10 @@ impl Catalog {
                     .and_then(|i| i.GetString(&PKEY_Link_TargetParsingPath))
                     .map(|p| take(p).to_lowercase())
                     .unwrap_or_default();
+                let words = it.cast::<IShellItem2>().and_then(|i| i.GetString(&PKEY_Link_Arguments)).map(|p| take(p)).unwrap_or_default();
+                if !words.trim().is_empty() {
+                    c.with_words.insert(id.clone());
+                }
                 c.add(Entry { name, id, target });
             }
         }
@@ -79,10 +86,22 @@ impl Catalog {
     fn index(&mut self) {
         for (i, e) in self.list.iter().enumerate() {
             self.by_id.entry(e.id.to_lowercase()).or_insert(i);
-            if e.target.ends_with(".exe") && own::by_id(&e.id).is_none() {
-                self.by_exe.entry(e.target.clone()).or_insert(i);
+        }
+        // A program is named after the shortcut that only starts it. One with arguments may be about something else.
+        for words in [false, true] {
+            for (i, e) in self.list.iter().enumerate() {
+                if e.target.ends_with(".exe") && own::by_id(&e.id).is_none() && self.with_words.contains(&e.id) == words {
+                    self.by_exe.entry(e.target.clone()).or_insert(i);
+                }
             }
         }
+    }
+
+    /// The app of a program file. File Explorer's own entry does not name its file, but shortcuts to folders do.
+    fn of_exe(&self, exe: &str) -> Option<&Entry> {
+        let exe = exe.to_lowercase();
+        let explorer = exe.ends_with("\\windows\\explorer.exe").then(|| self.by_id(EXPLORER)).flatten();
+        explorer.or_else(|| self.by_exe.get(&exe).map(|&i| &self.list[i]))
     }
 
     pub fn by_id(&self, id: &str) -> Option<&Entry> {
@@ -99,8 +118,8 @@ impl Catalog {
         if me().is_some_and(|m| m == exe.to_lowercase()) {
             return self.by_id(own::of(h)?.id).cloned(); // only these windows of ours count as apps
         }
-        if let Some(&i) = self.by_exe.get(&exe.to_lowercase()) {
-            return Some(self.list[i].clone());
+        if let Some(e) = self.of_exe(&exe) {
+            return Some(e.clone());
         }
         let stem = std::path::Path::new(&exe).file_stem()?.to_string_lossy().to_string();
         Some(Entry { name: stem, id: exe.clone(), target: exe.to_lowercase() })
@@ -327,6 +346,29 @@ pub fn run(exe: &str, args: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_to_a_folder_is_not_the_program() {
+        let mut c = Catalog::default();
+        for (name, id, target, words) in [
+            ("Developer Prompt", "dev", "c:\\windows\\system32\\cmd.exe", true),
+            ("Command Prompt", "cmd", "c:\\windows\\system32\\cmd.exe", false),
+            ("Only Arguments", "only", "c:\\a\\update.exe", true),
+            ("Windows Software Development Kit", "sdk", "c:\\windows\\explorer.exe", true),
+            ("File Explorer", EXPLORER, "::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}", false),
+        ] {
+            c.add(Entry { name: name.into(), id: id.into(), target: target.into() });
+            if words {
+                c.with_words.insert(id.into());
+            }
+        }
+        c.index();
+        let of = |exe: &str| c.of_exe(exe).map(|e| e.id.as_str());
+        assert_eq!(of("C:\\WINDOWS\\explorer.exe"), Some(EXPLORER));
+        assert_eq!(of("C:\\Windows\\System32\\cmd.exe"), Some("cmd"));
+        assert_eq!(of("C:\\a\\Update.exe"), Some("only"), "better than the name of the file");
+        assert_eq!(of("C:\\b.exe"), None);
+    }
 
     #[test]
     fn who_takes_files() {
