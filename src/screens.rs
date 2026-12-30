@@ -1,8 +1,7 @@
-//! The screens of this PC. The main one begins at 0, 0. The dock, the Island and most panels are there, and every other one
-//! has a menu bar of its own.
+//! The screens of this PC. The main one begins at 0, 0. The Island is there, and every other one has a menu bar of its own.
 use crate::app::app;
 use windows::{
-    Win32::{Foundation::*, Graphics::Gdi::*},
+    Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::IsWindow},
     core::BOOL,
 };
 
@@ -45,6 +44,18 @@ pub fn of(h: HWND) -> RECT {
     info(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }).rcMonitor
 }
 
+/// The screen in use: the one with the window that was used last. Its menu bar is not dimmed.
+pub fn active() -> RECT {
+    let h = app().active.get();
+    if !h.is_invalid() && unsafe { IsWindow(Some(h)) }.as_bool() { of(h) } else { main() }
+}
+
+/// The smallest place with all of these screens in it.
+pub fn around(all: &[RECT]) -> RECT {
+    let both = |a: RECT, b: &RECT| RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) };
+    all.iter().skip(1).fold(all.first().copied().unwrap_or_default(), both)
+}
+
 /// The part of that screen which the bar and the dock leave free.
 pub fn room(h: HWND) -> RECT {
     info(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }).rcWork
@@ -80,6 +91,8 @@ mod tests {
         let all = [at(0, 0), at(-1920, 100), at(0, -1080)];
         assert!(goes_on(&all[1], &all));
         assert!(!goes_on(&all[0], &all) && !goes_on(&all[2], &all));
+        assert_eq!(around(&all), RECT { left: -1920, top: -1080, right: 1920, bottom: 1180 });
+        assert_eq!(around(&all[1..2]), all[1]);
         assert!(goes_down(&all[2], &all) && !goes_down(&all[0], &all) && !goes_down(&all[1], &all));
     }
 }

@@ -1,5 +1,6 @@
 //! Every open window at once. Windows+Tab moves them all to places where none hides another,
 //! still live, and a click on one brings it to the front. The row at the top has Windows' virtual desktops.
+//! Every screen shows its own windows, as on a Mac.
 //! The dock shows the windows of one app in the same way, as App Exposé on a Mac: the other windows fade out meanwhile.
 //!
 //! Windows' compositor draws the windows: it shows a thumbnail of each in a window of ours, first at the window's own place
@@ -68,6 +69,7 @@ struct Pane {
     thumb: Thumb,
     from: D2D_RECT_F,
     to: D2D_RECT_F,
+    screen: usize, // the number of its screen in the list
 }
 
 /// A window of another app, while only those of one are shown.
@@ -110,7 +112,7 @@ impl Drop for Thumb {
     }
 }
 
-/// Seen from the corner of this screen.
+/// Seen from the corner of this place.
 fn on(s: &RECT, r: RECT) -> D2D_RECT_F {
     rect((r.left - s.left) as f32, (r.top - s.top) as f32, (r.right - s.left) as f32, (r.bottom - s.top) as f32)
 }
@@ -245,7 +247,8 @@ fn press(keys: &[VIRTUAL_KEY]) {
 struct Overview {
     hwnd: HWND,  // the frame around a window, its name and the row at the top. It has the mouse and the keys
     stage: HWND, // right behind it: here Windows shows the thumbnails
-    screen: Cell<RECT>, // where it opened
+    screens: RefCell<Vec<RECT>>, // where it opened
+    whole: Cell<RECT>, // all of them together, which our windows cover
     pace: Pace,
     surf: RefCell<Option<Surface>>,
     icons: Icons,
@@ -312,7 +315,8 @@ impl Overview {
         let o = Rc::new(Self {
             hwnd,
             stage,
-            screen: Default::default(),
+            screens: Default::default(),
+            whole: Default::default(),
             pace: Pace::new(hwnd, STEP),
             surf: Default::default(),
             icons: Icons::new(hwnd),
@@ -345,10 +349,12 @@ impl Overview {
         let front = unsafe { GetForegroundWindow() };
         a.note_active(front);
         self.before.set(front);
-        // The windows of one app come where the dock is.
-        let screen = a.dock.get().filter(|_| only.is_some()).map_or_else(screens::main, |d| d.screen());
-        self.screen.set(screen);
-        let edges = |r: RECT| on(&screen, r);
+        // The windows of one app all come where the dock is.
+        let seen = if only.is_some() { vec![a.dock.get().map_or_else(screens::main, |d| d.screen())] } else { screens::all() };
+        let whole = screens::around(&seen);
+        self.whole.set(whole);
+        *self.screens.borrow_mut() = seen.clone();
+        let edges = |r: RECT| on(&whole, r);
         // The desktop reaches over all screens.
         let (ground, mut all) = (unsafe { FindWindowW(w!("Progman"), None)? }, RECT::default());
         unsafe { GetWindowRect(ground, &mut all)? };
@@ -366,16 +372,23 @@ impl Overview {
         if only.is_some() && wins.is_empty() {
             return Err(E_FAIL.into());
         }
-        let to = spread(&wins.iter().map(|w| w.1).collect::<Vec<_>>(), self.area(), 44.0 * a.scale);
-        let pane = |(&(h, at, small), to): (&(HWND, D2D_RECT_F, bool), D2D_RECT_F)| {
+        // Every screen gets its own windows.
+        let home: Vec<usize> = wins.iter().map(|w| seen.iter().position(|s| *s == screens::of(w.0)).unwrap_or(0)).collect();
+        let mut to = vec![D2D_RECT_F::default(); wins.len()];
+        for (n, s) in seen.iter().enumerate() {
+            let here: Vec<usize> = (0..wins.len()).filter(|i| home[*i] == n).collect();
+            let places = spread(&here.iter().map(|i| wins[*i].1).collect::<Vec<_>>(), self.area(s), 44.0 * a.scale);
+            here.iter().zip(places).for_each(|(i, r)| to[*i] = r);
+        }
+        let pane = |((&(h, at, small), to), screen): ((&(HWND, D2D_RECT_F, bool), D2D_RECT_F), usize)| {
             let thumb = Thumb::new(self.stage, h).ok()?;
             let icon = small.then(|| a.dock.get()?.place_of(h)).flatten();
             let from = icon.map_or(at, |i| within(&edges(i), &at));
-            Some(Pane { h, small: small.then_some(at), entry: a.entry(h), title: title(h), thumb, from, to })
+            Some(Pane { h, small: small.then_some(at), entry: a.entry(h), title: title(h), thumb, from, to, screen })
         };
         // The one at the very back first. The others lie behind, where nothing shows of them once they have faded.
         *self.others.borrow_mut() = others.iter().rev().filter_map(|&(h, at, _)| Some(Other { h, thumb: Thumb::new(self.stage, h).ok()?, at })).collect();
-        *self.panes.borrow_mut() = wins.iter().zip(to).rev().filter_map(pane).collect();
+        *self.panes.borrow_mut() = wins.iter().zip(to).zip(home).rev().filter_map(pane).collect();
         *self.spaces.borrow_mut() = if only.is_some() { Default::default() } else { Spaces::read() };
         *self.only.borrow_mut() = only;
         for p in self.panes.borrow().iter().filter_map(|p| p.entry.as_ref()) {
@@ -384,14 +397,14 @@ impl Overview {
         self.k.set(0.0);
         (self.sel.set(None), self.drawn.set(None), self.goal.set(None));
         self.place();
-        *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, screen.right - screen.left, screen.bottom - screen.top)?);
+        *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, whole.right - whole.left, whole.bottom - whole.top)?);
         self.now.set(Now::Opening);
         self.render(true)?;
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p); // a resting mouse selects nothing
-            self.mouse.set((p.x - screen.left, p.y - screen.top));
-            SetWindowPos(self.stage, None, screen.left, screen.top, screen.right - screen.left, screen.bottom - screen.top, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            self.mouse.set((p.x - whole.left, p.y - whole.top));
+            SetWindowPos(self.stage, None, whole.left, whole.top, whole.right - whole.left, whole.bottom - whole.top, SWP_NOACTIVATE | SWP_NOZORDER)?;
             self.sink();
             for h in [self.stage, self.hwnd] {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
@@ -411,18 +424,18 @@ impl Overview {
         self.go(Now::Opening, MS);
     }
 
-    /// Below the menu bar and the dock, which stay usable, and above everything else.
+    /// Below the menu bars and the dock, which stay usable, and above everything else. A bar behind a full-screen app stays there.
     fn sink(&self) {
         let a = app();
-        let mut all: Vec<HWND> = a.bar.get().into_iter().chain(a.bars.borrow().iter()).map(|b| b.hwnd).collect();
+        let mut all: Vec<HWND> = a.bar.get().into_iter().chain(a.bars.borrow().iter()).filter(|b| !b.behind()).map(|b| b.hwnd).collect();
         all.extend(a.dock.get().iter().flat_map(|d| d.layers()));
         all.extend([self.hwnd, self.stage]);
         stack(&all);
     }
 
-    /// The part of the screen for the windows: without the menu bar, the dock and the row of desktops.
-    fn area(&self) -> D2D_RECT_F {
-        let (s, r) = (app().scale, on(&self.screen.get(), screens::free(&self.screen.get())));
+    /// The part of a screen for the windows: without the menu bar, the dock and the row of desktops.
+    fn area(&self, screen: &RECT) -> D2D_RECT_F {
+        let (s, r) = (app().scale, on(&self.whole.get(), screens::free(screen)));
         let m = 48.0 * s;
         rect(r.left + m, r.top + m + 16.0 * s, r.right - m, r.bottom - m)
     }
@@ -590,26 +603,39 @@ impl Overview {
     fn render(&self, all: bool) -> Result<()> {
         let surf = self.surf.borrow();
         let Some(surf) = surf.as_ref() else { return Ok(()) };
-        let (a, panes) = (app(), self.panes.borrow());
-        let (s, w, h) = (a.scale, surf.w as f32, surf.h as f32);
+        let (a, panes, seen) = (app(), self.panes.borrow(), self.screens.borrow());
+        let s = a.scale;
         let sel = self.sel.get().filter(|_| self.now.get() == Now::Open);
-        let mut row = vec![];
-        let mut logo = None;
+        let old = self.drawn.replace(sel);
+        let (mut row, mut logo) = (vec![], None);
         // Where the frame and the name of a window can be.
         let around = |i: usize| panes.get(i).map(|p| rect((p.to.left - 8.0 * s).min(middle(&p.to).0 - 230.0 * s), p.to.top - 8.0 * s, (p.to.right + 8.0 * s).max(middle(&p.to).0 + 230.0 * s), p.to.bottom + 48.0 * s));
-        surf.draw(|rt| unsafe {
+        let whole = rect(0.0, 0.0, surf.w as f32, surf.h as f32);
+        let mut parts = vec![whole];
+        if !all {
+            // The rows of desktops, and the window that was chosen and the one that is.
+            let top = |r: &RECT| D2D_RECT_F { bottom: self.area(r).top, ..on(&self.whole.get(), *r) };
+            parts = seen.iter().map(top).collect();
+            parts.extend([old, sel].into_iter().flatten().filter_map(|h| if let Hit::Window(i) = h { around(i) } else { None }));
+        }
+        let parts: Vec<RECT> = parts.iter().map(|p| RECT { left: p.left.max(0.0) as i32, top: p.top.max(0.0) as i32, right: p.right.min(whole.right).ceil() as i32, bottom: p.bottom.min(whole.bottom).ceil() as i32 }).collect();
+        let mut picture = |rt: &ID2D1RenderTarget| unsafe {
             // Windows only sends the mouse to pixels that are not fully clear.
-            rt.FillRectangle(&rect(0.0, 0.0, w, h), &brush(rt, rgba(0.5, 0.5, 0.5, 0.012))?);
-            row = self.spaces_row(rt, sel)?;
-            if let Some((i, p)) = sel.and_then(|s| if let Hit::Window(i) = s { Some((i, panes.get(i)?)) } else { None }) {
-                let _ = i;
+            rt.FillRectangle(&whole, &brush(rt, rgba(0.5, 0.5, 0.5, 0.012))?);
+            row.clear();
+            for r in seen.iter() {
+                row.extend(self.spaces_row(rt, r, sel)?);
+            }
+            if let Some(p) = sel.and_then(|s| if let Hit::Window(i) = s { panes.get(i) } else { None }) {
                 let r = rect(p.to.left - 3.0 * s, p.to.top - 3.0 * s, p.to.right + 3.0 * s, p.to.bottom + 3.0 * s);
                 rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush(rt, rgba(0.04, 0.48, 1.0, 1.0))?, 4.0 * s, None);
                 let f = a.gfx.font(13.0 * s, 600)?;
                 let name = shorten(&a.gfx, &f, &p.title, 380.0 * s)?;
                 let (tw, ic) = (text_width(&a.gfx, &f, &name)?.ceil(), 22.0 * s);
                 let (pw, ph) = (tw + ic + 26.0 * s, 32.0 * s);
-                let l = (middle(&p.to).0 - pw / 2.0).clamp(4.0, (w - pw - 4.0).max(4.0)).round();
+                let screen = on(&self.whole.get(), seen[p.screen]);
+                let least = screen.left + 4.0;
+                let l = (middle(&p.to).0 - pw / 2.0).clamp(least, (screen.right - pw - 4.0).max(least)).round();
                 let t = (p.to.bottom + 9.0 * s).round();
                 let pill = D2D1_ROUNDED_RECT { rect: rect(l, t, l + pw, t + ph), radiusX: ph / 2.0, radiusY: ph / 2.0 };
                 rt.FillRoundedRectangle(&pill, &brush(rt, rgba(0.09, 0.09, 0.10, 0.88))?);
@@ -618,30 +644,22 @@ impl Overview {
                 logo = p.entry.as_ref().map(|e| (e.id.clone(), l + 7.0 * s, t + (ph - ic) / 2.0, ic));
             }
             Ok(())
-        })?;
+        };
+        for p in &parts {
+            surf.redraw(*p, &mut picture)?;
+        }
         if let Some((id, x, y, n)) = logo {
             self.icons.paint(&surf.canvas(), &id, x, y, n);
         }
         *self.row.borrow_mut() = row;
-        let old = self.drawn.replace(sel);
         if all {
-            return surf.present(self.screen.get().left, self.screen.get().top, 255);
+            return surf.present(self.whole.get().left, self.whole.get().top, 255);
         }
-        let mut parts = vec![rect(0.0, 0.0, w, self.area().top)];
-        for i in [old, sel].into_iter().flatten() {
-            if let Hit::Window(i) = i {
-                parts.extend(around(i));
-            }
-        }
-        for p in parts {
-            let part = RECT { left: p.left.max(0.0) as i32, top: p.top.max(0.0) as i32, right: p.right.min(w).ceil() as i32, bottom: p.bottom.min(h).ceil() as i32 };
-            surf.patch(part)?;
-        }
-        Ok(())
+        parts.into_iter().try_for_each(|p| surf.patch(p))
     }
 
-    /// The desktops, in the middle below the menu bar. It comes down while the windows move.
-    fn spaces_row(&self, rt: &ID2D1RenderTarget, sel: Option<Hit>) -> Result<Vec<(Hit, D2D_RECT_F)>> {
+    /// The desktops, in the middle below the menu bar of this screen. It comes down while the windows move.
+    fn spaces_row(&self, rt: &ID2D1RenderTarget, screen: &RECT, sel: Option<Hit>) -> Result<Vec<(Hit, D2D_RECT_F)>> {
         let (a, all, k) = (app(), self.spaces.borrow(), self.k.get());
         if all.names.is_empty() {
             return Ok(vec![]); // only one app
@@ -652,8 +670,8 @@ impl Overview {
         let wide: Vec<f32> = names.iter().map(|n| Ok((text_width(&a.gfx, &f, n)? + 28.0 * s).ceil())).collect::<Result<_>>()?;
         let (high, pad) = ((34.0 * s).round(), (4.0 * s).round());
         let w = wide.iter().sum::<f32>() + high + 2.0 * pad;
-        let l = (((self.screen.get().right - self.screen.get().left) as f32 - w) / 2.0).round();
-        let t = (self.area().top - 50.0 * s - (1.0 - k) * 16.0 * s).round();
+        let l = (middle(&on(&self.whole.get(), *screen)).0 - w / 2.0).round();
+        let t = (self.area(screen).top - 50.0 * s - (1.0 - k) * 16.0 * s).round();
         let white = |o: f32| brush(rt, rgba(1.0, 1.0, 1.0, o * k));
         let pill = |r: D2D_RECT_F| D2D1_ROUNDED_RECT { rect: r, radiusX: size(&r).1 / 2.0, radiusY: size(&r).1 / 2.0 };
         let mut row = vec![];
@@ -685,7 +703,8 @@ impl Overview {
     fn describe(&self) -> String {
         let (n, ms, worst, _) = self.count.get();
         let mut t = format!("now={:?} selected={:?} pictures={n} ms={ms:.0} longest={worst:.1}\n", self.now.get(), self.sel.get());
-        let place = |r: &D2D_RECT_F| format!("{:.0} {:.0} {:.0} {:.0}", r.left, r.top, r.right, r.bottom);
+        let (x, y) = (self.whole.get().left as f32, self.whole.get().top as f32);
+        let place = |r: &D2D_RECT_F| format!("{:.0} {:.0} {:.0} {:.0}", r.left + x, r.top + y, r.right + x, r.bottom + y);
         for (h, r) in self.row.borrow().iter() {
             t += &format!("{h:?} | {}\n", place(r));
         }

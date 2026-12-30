@@ -156,7 +156,7 @@ impl Search {
             return Ok(());
         }
         if !self.open.get() || self.grid.get() {
-            self.toggle(false, crate::screens::main())?;
+            self.toggle(false, crate::screens::active())?;
         }
         self.show_clips(true);
         Ok(())

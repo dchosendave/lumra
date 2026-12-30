@@ -107,7 +107,7 @@ pub fn restart() {
 
 pub fn toggle_search() {
     if let Some(s) = app().search.get() {
-        let _ = s.toggle(false, screens::main());
+        let _ = s.toggle(false, screens::active());
     }
 }
 pub fn show_clips() {
@@ -117,7 +117,7 @@ pub fn show_clips() {
 }
 pub fn show_apps() {
     if let Some(s) = app().search.get() {
-        let _ = s.toggle(true, screens::main());
+        let _ = s.toggle(true, screens::active());
     }
 }
 

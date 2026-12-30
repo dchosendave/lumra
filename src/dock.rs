@@ -64,6 +64,7 @@ pub struct Dock {
     art: RefCell<Option<Art>>,
     floor: Cell<Floor>,       // the screen, seen from where the dock stands
     screen: Cell<RECT>,       // where it stands
+    home: Cell<RECT>,         // where it was put, and comes back to when that screen is there again
     leaving: Cell<Option<RECT>>, // on its way to this one
     doors: RefCell<Vec<Rc<Door>>>, // at the other screens, see push.rs
     room: Cell<(f32, f32)>,   // the part of that edge it can have
@@ -524,6 +525,7 @@ impl Dock {
             art: Default::default(),
             floor: Default::default(),
             screen: Cell::new(screens::main()),
+            home: Cell::new(home()),
             leaving: Default::default(),
             doors: Default::default(),
             room: Default::default(),
@@ -605,12 +607,18 @@ impl Dock {
         app().cfg().b("dock.moves", true)
     }
 
+    /// The screen where it should stand now. At the side it stays on the main one, as another screen may begin there.
+    fn wanted(&self) -> RECT {
+        let (home, side) = (self.home.get(), Side::of(&app().cfg().s("dock.side", "bottom")));
+        if side == Side::Bottom && self.moves() && screens::all().contains(&home) { home } else { screens::main() }
+    }
+
     /// It is not on the main screen.
     pub fn away(&self) -> bool {
         self.screen.get() != screens::main()
     }
 
-    /// Slides away and comes out on this screen. At the side it stays on the main one, as another screen may begin there.
+    /// Slides away and comes out on this screen, also after the next start.
     pub fn go(&self, to: RECT) {
         if self.side() != Side::Bottom || !self.moves() || self.leaving.get().or(Some(self.screen.get())) == Some(to) {
             return;
@@ -626,8 +634,8 @@ impl Dock {
 
     /// Looks whether the screens are still the same, and whether something fills them.
     pub fn follow(&self) {
-        if !screens::all().contains(&self.screen.get()) {
-            let _ = self.layout(); // that one is gone
+        if self.leaving.get().is_none() && self.wanted() != self.screen.get() {
+            let _ = self.layout(); // that one is gone, or the one where it belongs is back
         } else {
             self.guard();
         }
@@ -716,8 +724,9 @@ impl Dock {
     fn stand(&self) {
         let a = app();
         let side = Side::of(&a.cfg().s("dock.side", "bottom"));
-        if side != Side::Bottom || !self.moves() || !screens::all().contains(&self.screen.get()) {
-            self.screen.set(screens::main());
+        let to = self.wanted();
+        if self.screen.replace(to) != to {
+            appbar::release(self.hwnd);
             self.leaving.set(None);
         }
         let floor = Floor::of(side, &self.screen.get());
@@ -1162,6 +1171,8 @@ impl Dock {
         if self.shown.get() == 0.0 && let Some(to) = self.leaving.take() {
             // From the last screen to the next.
             appbar::release(self.hwnd);
+            self.home.set(to);
+            keep_home(&to);
             self.screen.set(to);
             self.covered.set(full::here(&to));
             let _ = self.build(false);
@@ -1610,6 +1621,25 @@ fn file_name(p: &str) -> String {
     std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into()).unwrap_or_else(|| p.into())
 }
 
+/// The screen where the dock was put: its edges on the desktop of Windows. Without the file it is the main one.
+fn home_file() -> std::path::PathBuf {
+    cfg::dir().join("dock-screen.txt")
+}
+
+fn home() -> RECT {
+    fs::read_to_string(home_file()).ok().and_then(|t| edges(&t)).unwrap_or_else(screens::main)
+}
+
+fn edges(t: &str) -> Option<RECT> {
+    let v: Vec<i32> = t.split_whitespace().map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    let [left, top, right, bottom] = v[..] else { return None };
+    Some(RECT { left, top, right, bottom })
+}
+
+fn keep_home(s: &RECT) {
+    let _ = if *s == screens::main() { fs::remove_file(home_file()) } else { fs::write(home_file(), format!("{} {} {} {}\n", s.left, s.top, s.right, s.bottom)) };
+}
+
 fn pin_file() -> std::path::PathBuf {
     cfg::dir().join("pins.txt")
 }
@@ -1814,6 +1844,12 @@ mod tests {
     }
 
     const ALL: [Side; 3] = [Side::Bottom, Side::Left, Side::Right];
+
+    #[test]
+    fn reads_where_the_dock_was_put() {
+        assert_eq!(edges("-1920 0 0 1080\n"), Some(RECT { left: -1920, top: 0, right: 0, bottom: 1080 }));
+        assert!([edges(""), edges("1 2 3"), edges("1 2 3 4 5"), edges("a b c d")].iter().all(Option::is_none));
+    }
 
     /// The screen of this PC with a dock at this side, and what it has of that edge: the menu bar takes 35 pixels.
     fn stage(side: Side) -> (Floor, (f32, f32)) {

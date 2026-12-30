@@ -94,8 +94,6 @@ impl Now {
         if c.b("bar.show_cpu", false) {
             stats.push(("CPU", format!("{}%", a.cpu.read())));
         }
-        let h = a.active.get();
-        let used = || if !h.is_invalid() && unsafe { IsWindow(Some(h)) }.as_bool() { screens::of(h) } else { screens::main() };
         Self {
             name: app_name(),
             clock: sys::clock(&c.s("bar.clock_date", "ddd MMM d"), &c.s("bar.clock_time", "h:mm tt")),
@@ -103,7 +101,7 @@ impl Now {
             net: sys::net(),
             vol: sys::volume(),
             stats,
-            used: (!a.bars.borrow().is_empty()).then(used),
+            used: (!a.bars.borrow().is_empty()).then(screens::active),
         }
     }
 }
@@ -138,6 +136,13 @@ pub fn layout() {
         app().bars.borrow().iter().for_each(|b| drop(b.layout()));
         follow();
     }
+}
+
+/// Where the menu bar of this screen ends, or the top of the screen when it has none.
+pub fn bottom(s: &RECT) -> i32 {
+    let a = app();
+    let here = |b: &Rc<Bar>| (b.screen == *s).then(|| b.bottom());
+    a.bar.get().and_then(here).or_else(|| a.bars.borrow().iter().find_map(here)).unwrap_or(s.top)
 }
 
 /// A screen may have come, gone or moved: each one but the main one gets a bar of its own.
@@ -222,6 +227,11 @@ impl Bar {
 
     fn wide(&self) -> i32 {
         self.screen.right - self.screen.left
+    }
+
+    /// A full-screen app lies in front of it, on a screen that is not the main one.
+    pub fn behind(&self) -> bool {
+        self.under.get()
     }
 
     pub fn top(&self) -> i32 {

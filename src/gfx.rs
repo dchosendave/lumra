@@ -183,6 +183,24 @@ impl Surface {
         }
     }
 
+    /// Draws only this part anew and leaves the rest as it is. Places count from the corner of the whole surface all the same.
+    pub fn redraw(&self, part: RECT, f: impl FnOnce(&ID2D1RenderTarget) -> Result<()>) -> Result<()> {
+        if part.right <= part.left || part.bottom <= part.top {
+            return Ok(());
+        }
+        unsafe {
+            self.rt.BindDC(self.dc, &part)?;
+            let rt: ID2D1RenderTarget = self.rt.cast()?;
+            rt.BeginDraw();
+            rt.SetTransform(&windows_numerics::Matrix3x2::translation(-part.left as f32, -part.top as f32));
+            rt.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
+            let r = f(&rt);
+            rt.SetTransform(&windows_numerics::Matrix3x2::identity());
+            rt.EndDraw(None, None)?;
+            r
+        }
+    }
+
     /// Shows only this part anew, at the place where the window already is, after the canvas was used to change it.
     pub fn patch(&self, part: RECT) -> Result<()> {
         unsafe {

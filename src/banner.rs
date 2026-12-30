@@ -1,8 +1,9 @@
-//! A banner at the top right for each notification that has just arrived, as on a Mac, in place of Windows' own (hush.rs).
+//! A banner at the top right of the screen in use for each notification that has just arrived, as on a Mac, in place of Windows' own (hush.rs).
 //! Off, this costs nothing. On, a thread sleeps until Windows writes something down, and there are only windows while there
 //! are banners. What a notification says stays in memory, and only as long as its banner is there.
 use crate::{
     app::app,
+    bar,
     card::{self, Kit, M, W},
     center::{ease, way},
     full,
@@ -13,6 +14,7 @@ use crate::{
     lock,
     notes::{self, News, Note},
     pace::Pace,
+    screens,
     win::*,
 };
 use std::{
@@ -80,6 +82,7 @@ struct Queue {
     keys: usize,
     over: Option<usize>, // the mouse is on this one, so all of them stay
     held: Option<usize>, // and drags it
+    still: bool, // they come and go at once, because what slides out would be seen on the next screen
 }
 
 impl Queue {
@@ -91,7 +94,7 @@ impl Queue {
             return;
         }
         self.keys += 1;
-        self.items.insert(0, Item { key: self.keys, ids: vec![note.id], note, lines, left: STAYS, slide: 0.0, y: 0.0, drag: 0.0, out: false });
+        self.items.insert(0, Item { key: self.keys, ids: vec![note.id], note, lines, left: STAYS, slide: if self.still { 1.0 } else { 0.0 }, y: 0.0, drag: 0.0, out: false });
         self.items.iter_mut().filter(|i| !i.out).skip(MOST).for_each(|i| i.out = true);
         self.items.retain(|i| !i.out || i.slide > 0.0); // one that nobody has seen yet need not slide out
     }
@@ -128,7 +131,7 @@ impl Queue {
         let mut y = 0.0;
         for i in &mut self.items {
             if i.out {
-                i.slide = (i.slide - step / OUT).max(0.0);
+                i.slide = if self.still { 0.0 } else { (i.slide - step / OUT).max(0.0) };
                 continue;
             }
             if i.slide >= 1.0 && !rest {
@@ -215,6 +218,7 @@ struct Press {
 /// The window of one banner.
 struct Pane {
     key: usize,
+    screen: RECT,
     hwnd: HWND,
     glass: Glass,
     icons: Icons,
@@ -227,16 +231,16 @@ struct Pane {
 }
 
 /// Where the first card begins: a little below the menu bar.
-fn top() -> f32 {
-    let a = app();
-    a.bar.get().map_or(4.0 * a.scale, |b| b.bottom() as f32) + 4.0 * a.scale
+fn top(screen: &RECT) -> f32 {
+    let (s, b) = (app().scale, bar::bottom(screen));
+    b as f32 + if b == screen.top { 8.0 * s } else { 4.0 * s }
 }
 
 impl Pane {
-    fn new(key: usize) -> Result<Rc<Self>> {
+    fn new(key: usize, screen: RECT) -> Result<Rc<Self>> {
         let hwnd = create(w!("lumra banner"), false)?;
         let glass = Glass::new(&app().compose).inspect_err(|_| destroy(hwnd))?;
-        let p = Rc::new(Self { key, hwnd, glass, icons: Icons::new(hwnd), asked: Default::default(), surf: Default::default(), at: Default::default(), hover: Default::default(), press: Default::default(), wheel: Default::default() });
+        let p = Rc::new(Self { key, screen, hwnd, glass, icons: Icons::new(hwnd), asked: Default::default(), surf: Default::default(), at: Default::default(), hover: Default::default(), press: Default::default(), wheel: Default::default() });
         attach(hwnd, p.clone());
         Ok(p)
     }
@@ -270,9 +274,10 @@ impl Pane {
     }
 
     fn spot(&self, i: &Item) -> (i32, i32) {
-        let (a, s) = (app(), app().scale);
-        let dock = (1.0 - ease(i.slide)) * (a.sw - a.right()) as f32; // it comes from behind a dock at the right, and stays beside it
-        (a.right() - (W * s).ceil() as i32 + (i.x() * s + dock).round() as i32, (top() + (i.y - M) * s).round() as i32)
+        let (s, on) = (app().scale, self.screen);
+        let right = screens::right(&on);
+        let dock = (1.0 - ease(i.slide)) * (on.right - right) as f32; // it comes from behind a dock at the right, and stays beside it
+        (right - (W * s).ceil() as i32 + (i.x() * s + dock).round() as i32, (top(&on) + (i.y - M) * s).round() as i32)
     }
 
     fn go(&self, i: &Item) {
@@ -380,6 +385,7 @@ impl Pane {
 /// All banners that are there. It has a window that is never shown, for its timers.
 struct Host {
     hwnd: HWND,
+    screen: RECT, // the one in use when the first came. The others join it there
     pace: Pace,
     queue: RefCell<Queue>,
     panes: RefCell<Vec<Rc<Pane>>>,
@@ -397,7 +403,9 @@ impl Host {
             return Ok(h);
         }
         let hwnd = create(w!("lumra banners"), false)?;
-        let h = Rc::new(Self { hwnd, pace: Pace::new(hwnd, STEP), queue: Default::default(), panes: Default::default(), last: Cell::new(Instant::now()) });
+        let screen = screens::active();
+        let queue = Queue { still: screens::goes_on(&screen, &screens::all()), ..Default::default() };
+        let h = Rc::new(Self { hwnd, screen, pace: Pace::new(hwnd, STEP), queue: queue.into(), panes: Default::default(), last: Cell::new(Instant::now()) });
         attach(hwnd, h.clone());
         HOST.set(Some(h.clone()));
         Ok(h)
@@ -415,7 +423,7 @@ impl Host {
         for k in keys {
             let there = self.pane(k).is_some();
             if !there {
-                let p = Pane::new(k)?;
+                let p = Pane::new(k, self.screen)?;
                 self.panes.borrow_mut().push(p);
             }
             self.redraw(k);
@@ -673,7 +681,7 @@ pub fn tick() {
         look(vec![]);
     }
     hush::keep(false);
-    if HOST.with_borrow(|h| h.is_some()) && !welcome() {
+    if let Some(screen) = HOST.with_borrow(|h| h.as_ref().map(|h| h.screen)) && (!welcome() || !screens::all().contains(&screen)) {
         clear();
     }
 }
@@ -747,6 +755,17 @@ mod tests {
     }
     fn there(q: &Queue) -> Vec<u32> {
         q.items.iter().filter(|i| !i.out).map(|i| i.note.id).collect()
+    }
+
+    #[test]
+    fn beside_another_screen_nothing_slides() {
+        let mut q = Queue { still: true, ..Default::default() };
+        q.add(note(1, "a"), 1);
+        assert!(!q.moving() && q.items[0].x() == 0.0);
+        q.pass(STAYS + 0.1);
+        assert!(q.items[0].out && q.items[0].x() == 0.0, "it is still in place");
+        q.pass(0.01);
+        assert!(q.items.is_empty());
     }
 
     #[test]
