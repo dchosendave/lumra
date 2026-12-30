@@ -60,6 +60,16 @@ pub fn goes_on(s: &RECT, all: &[RECT]) -> bool {
     all.iter().any(|o| o.left == s.right && o.top < s.bottom && o.bottom > s.top)
 }
 
+/// The same at the bottom.
+pub fn goes_down(s: &RECT, all: &[RECT]) -> bool {
+    all.iter().any(|o| o.top == s.bottom && o.left < s.right && o.right > s.left)
+}
+
+/// The part of this screen which the bar and the dock leave free.
+pub fn free(s: &RECT) -> RECT {
+    info(unsafe { MonitorFromRect(s, MONITOR_DEFAULTTONEAREST) }).rcWork
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,5 +80,6 @@ mod tests {
         let all = [at(0, 0), at(-1920, 100), at(0, -1080)];
         assert!(goes_on(&all[1], &all));
         assert!(!goes_on(&all[0], &all) && !goes_on(&all[2], &all));
+        assert!(goes_down(&all[2], &all) && !goes_down(&all[0], &all) && !goes_down(&all[1], &all));
     }
 }

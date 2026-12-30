@@ -75,6 +75,11 @@ fn windows() -> Vec<Seen> {
     v
 }
 
+/// Something fills this screen.
+pub fn here(s: &RECT) -> bool {
+    if *s == crate::screens::main() { on() } else { covers(s) }
+}
+
 /// Something fills this screen, which is not the main one. Windows tells about the screens, but not about which of them.
 pub fn covers(s: &RECT) -> bool {
     struct Look(RECT, Option<bool>);

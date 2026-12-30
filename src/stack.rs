@@ -372,7 +372,7 @@ impl Stack {
         let s = a.scale;
         let (w, h) = sheet(self.view.borrow().items.len());
         let (w, h) = ((w * s).ceil() as i32, (h * s).ceil() as i32);
-        let (x, y) = at.corner((w, h), crate::screens::main(), (6.0 * s) as i32, a.bar.get().map_or(0, |b| b.bottom()));
+        let (x, y) = at.corner((w, h), crate::screens::at(at.spot().0, at.spot().1), (6.0 * s) as i32, a.bar.get().map_or(0, |b| b.bottom()));
         if self.surf.borrow().as_ref().is_none_or(|o| o.w != w || o.h != h) {
             *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, w, h)?);
         }

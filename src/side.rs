@@ -33,11 +33,22 @@ impl Side {
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Floor {
     pub side: Side,
+    pub x: f32, // its corner
+    pub y: f32,
     pub w: f32,
     pub h: f32,
 }
 
 impl Floor {
+    /// A picture, or the main screen.
+    pub fn new(side: Side, w: f32, h: f32) -> Self {
+        Self { side, w, h, ..Default::default() }
+    }
+
+    pub fn of(side: Side, s: &RECT) -> Self {
+        Self { side, x: s.left as f32, y: s.top as f32, w: (s.right - s.left) as f32, h: (s.bottom - s.top) as f32 }
+    }
+
     /// How long the edge is.
     pub fn long(&self) -> f32 {
         if self.side.upright() { self.h } else { self.w }
@@ -45,15 +56,17 @@ impl Floor {
 
     /// x and y of a spot that is so far along the edge and so far up from it.
     pub fn xy(&self, along: f32, up: f32) -> (f32, f32) {
-        match self.side {
+        let (x, y) = match self.side {
             Side::Bottom => (along, self.h - up),
             Side::Left => (up, along),
             Side::Right => (self.w - up, along),
-        }
+        };
+        (self.x + x, self.y + y)
     }
 
     /// The other way round.
     pub fn back(&self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y) = (x - self.x, y - self.y);
         match self.side {
             Side::Bottom => (x, self.h - y),
             Side::Left => (y, x),
@@ -79,7 +92,7 @@ mod tests {
 
     #[test]
     fn up_is_always_towards_the_middle() {
-        let on = |side| Floor { side, w: 1920.0, h: 1200.0 };
+        let on = |side| Floor::new(side, 1920.0, 1200.0);
         assert_eq!([Side::Bottom, Side::Left, Side::Right].map(|s| on(s).xy(300.0, 40.0)), [(300.0, 1160.0), (40.0, 300.0), (1880.0, 300.0)]);
         assert_eq!([Side::Bottom, Side::Left, Side::Right].map(|s| on(s).long()), [1920.0, 1200.0, 1200.0]);
         for side in [Side::Bottom, Side::Left, Side::Right] {
@@ -91,6 +104,13 @@ mod tests {
             assert!(r.left < r.right && r.top < r.bottom);
         }
         assert_eq!(whole(on(Side::Right).area((0.0, 1200.0), (0.0, 1.0))), RECT { left: 1919, top: 0, right: 1920, bottom: 1200 });
+    }
+
+    #[test]
+    fn the_same_on_another_screen() {
+        let f = Floor::of(Side::Bottom, &RECT { left: -1920, top: 100, right: 0, bottom: 1180 });
+        assert_eq!((f.long(), f.xy(300.0, 40.0), f.back(-1620.0, 1140.0)), (1920.0, (-1620.0, 1140.0), (300.0, 40.0)));
+        assert_eq!(whole(f.area((0.0, 1920.0), (0.0, 90.0))), RECT { left: -1920, top: 1090, right: 0, bottom: 1180 });
     }
 
     #[test]

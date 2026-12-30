@@ -15,6 +15,7 @@ use crate::{
     icons::{self, Icons},
     lock,
     pace::Pace,
+    screens,
     search::shorten,
     signs::{Sign, sign},
     switcher,
@@ -107,6 +108,11 @@ impl Drop for Thumb {
     fn drop(&mut self) {
         let _ = unsafe { DwmUnregisterThumbnail(self.0) };
     }
+}
+
+/// Seen from the corner of this screen.
+fn on(s: &RECT, r: RECT) -> D2D_RECT_F {
+    rect((r.left - s.left) as f32, (r.top - s.top) as f32, (r.right - s.left) as f32, (r.bottom - s.top) as f32)
 }
 
 fn mix(a: &D2D_RECT_F, b: &D2D_RECT_F, k: f32) -> D2D_RECT_F {
@@ -239,6 +245,7 @@ fn press(keys: &[VIRTUAL_KEY]) {
 struct Overview {
     hwnd: HWND,  // the frame around a window, its name and the row at the top. It has the mouse and the keys
     stage: HWND, // right behind it: here Windows shows the thumbnails
+    screen: Cell<RECT>, // where it opened
     pace: Pace,
     surf: RefCell<Option<Surface>>,
     icons: Icons,
@@ -305,6 +312,7 @@ impl Overview {
         let o = Rc::new(Self {
             hwnd,
             stage,
+            screen: Default::default(),
             pace: Pace::new(hwnd, STEP),
             surf: Default::default(),
             icons: Icons::new(hwnd),
@@ -337,12 +345,17 @@ impl Overview {
         let front = unsafe { GetForegroundWindow() };
         a.note_active(front);
         self.before.set(front);
-        let (ground, all) = (unsafe { FindWindowW(w!("Progman"), None)? }, rect(0.0, 0.0, a.sw as f32, a.sh as f32));
+        // The windows of one app come where the dock is.
+        let screen = a.dock.get().filter(|_| only.is_some()).map_or_else(screens::main, |d| d.screen());
+        self.screen.set(screen);
+        let edges = |r: RECT| on(&screen, r);
+        // The desktop reaches over all screens.
+        let (ground, mut all) = (unsafe { FindWindowW(w!("Progman"), None)? }, RECT::default());
+        unsafe { GetWindowRect(ground, &mut all)? };
         let ground = Thumb::new(self.stage, ground)?;
-        ground.put(&all, 1.0);
+        ground.put(&edges(all), 1.0);
         *self.ground.borrow_mut() = Some(ground);
         // Minimised windows are in the dock and stay there, as on a Mac, unless all windows of one app are wanted.
-        let edges = |r: RECT| rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
         let mine = |h: &HWND| only.as_ref().is_none_or(|o| o.contains(h));
         let place = |h| {
             let small = only.is_some() && unsafe { IsIconic(h) }.as_bool() && mine(&h);
@@ -371,14 +384,14 @@ impl Overview {
         self.k.set(0.0);
         (self.sel.set(None), self.drawn.set(None), self.goal.set(None));
         self.place();
-        *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, a.sw, a.sh)?);
+        *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, screen.right - screen.left, screen.bottom - screen.top)?);
         self.now.set(Now::Opening);
         self.render(true)?;
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p); // a resting mouse selects nothing
-            self.mouse.set((p.x, p.y));
-            SetWindowPos(self.stage, None, 0, 0, a.sw, a.sh, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            self.mouse.set((p.x - screen.left, p.y - screen.top));
+            SetWindowPos(self.stage, None, screen.left, screen.top, screen.right - screen.left, screen.bottom - screen.top, SWP_NOACTIVATE | SWP_NOZORDER)?;
             self.sink();
             for h in [self.stage, self.hwnd] {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
@@ -401,7 +414,7 @@ impl Overview {
     /// Below the menu bar and the dock, which stay usable, and above everything else.
     fn sink(&self) {
         let a = app();
-        let mut all: Vec<HWND> = a.bar.get().iter().map(|b| b.hwnd).collect();
+        let mut all: Vec<HWND> = a.bar.get().into_iter().chain(a.bars.borrow().iter()).map(|b| b.hwnd).collect();
         all.extend(a.dock.get().iter().flat_map(|d| d.layers()));
         all.extend([self.hwnd, self.stage]);
         stack(&all);
@@ -409,12 +422,9 @@ impl Overview {
 
     /// The part of the screen for the windows: without the menu bar, the dock and the row of desktops.
     fn area(&self) -> D2D_RECT_F {
-        let (a, mut r) = (app(), RECT::default());
-        if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as *mut _), Default::default()) }.is_err() {
-            r = RECT { left: 0, top: 0, right: a.sw, bottom: a.sh };
-        }
-        let m = 48.0 * a.scale;
-        rect(r.left as f32 + m, r.top as f32 + m + 16.0 * a.scale, r.right as f32 - m, r.bottom as f32 - m)
+        let (s, r) = (app().scale, on(&self.screen.get(), screens::free(&self.screen.get())));
+        let m = 48.0 * s;
+        rect(r.left + m, r.top + m + 16.0 * s, r.right - m, r.bottom - m)
     }
 
     fn go(&self, now: Now, ms: f32) {
@@ -615,7 +625,7 @@ impl Overview {
         *self.row.borrow_mut() = row;
         let old = self.drawn.replace(sel);
         if all {
-            return surf.present(0, 0, 255);
+            return surf.present(self.screen.get().left, self.screen.get().top, 255);
         }
         let mut parts = vec![rect(0.0, 0.0, w, self.area().top)];
         for i in [old, sel].into_iter().flatten() {
@@ -642,7 +652,7 @@ impl Overview {
         let wide: Vec<f32> = names.iter().map(|n| Ok((text_width(&a.gfx, &f, n)? + 28.0 * s).ceil())).collect::<Result<_>>()?;
         let (high, pad) = ((34.0 * s).round(), (4.0 * s).round());
         let w = wide.iter().sum::<f32>() + high + 2.0 * pad;
-        let l = ((a.sw as f32 - w) / 2.0).round();
+        let l = (((self.screen.get().right - self.screen.get().left) as f32 - w) / 2.0).round();
         let t = (self.area().top - 50.0 * s - (1.0 - k) * 16.0 * s).round();
         let white = |o: f32| brush(rt, rgba(1.0, 1.0, 1.0, o * k));
         let pill = |r: D2D_RECT_F| D2D1_ROUNDED_RECT { rect: r, radiusX: size(&r).1 / 2.0, radiusY: size(&r).1 / 2.0 };

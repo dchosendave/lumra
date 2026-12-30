@@ -6,7 +6,7 @@ use crate::{
     app::app,
     pace::Pace,
     side::Side,
-    switcher, trace, win,
+    screens, switcher, trace, win,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -204,13 +204,13 @@ fn swapped(m: &Matrix4x4) -> Matrix4x4 {
 }
 
 /// Where a minimised window belongs, as Windows wrote it down, cut to the size of its picture: around that is an invisible
-/// border on three sides. `area` is the part of the screen for windows.
-fn home(normal: RECT, large: bool, area: RECT, size: SIZE) -> RECT {
+/// border on three sides. `area` is the part of its screen for windows.
+fn home(normal: RECT, large: bool, screen: RECT, area: RECT, size: SIZE) -> RECT {
     if large {
         return area;
     }
-    let left = normal.left + area.left + (normal.right - normal.left - size.cx) / 2;
-    let top = normal.top + area.top;
+    let left = normal.left + area.left - screen.left + (normal.right - normal.left - size.cx) / 2;
+    let top = normal.top + area.top - screen.top;
     RECT { left, top, right: left + size.cx, bottom: top + size.cy }
 }
 
@@ -450,12 +450,9 @@ impl Genie {
         if let Some(r) = self.places.borrow().get(&(h.0 as isize)).copied().filter(fits) {
             return Some(r);
         }
-        let (mut q, mut area) = (WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() }, RECT::default());
-        unsafe {
-            GetWindowPlacement(h, &mut q).ok()?;
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as *mut _), Default::default()).ok()?;
-        }
-        Some(home(q.rcNormalPosition, q.flags.contains(WPF_RESTORETOMAXIMIZED), area, size))
+        let mut q = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        unsafe { GetWindowPlacement(h, &mut q).ok()? };
+        Some(home(q.rcNormalPosition, q.flags.contains(WPF_RESTORETOMAXIMIZED), screens::of(h), screens::room(h), size))
     }
 
     /// Takes the picture and shows it. `back` is for a window that comes out of its icon `to`.
@@ -914,7 +911,10 @@ mod tests {
     fn knows_where_a_minimised_window_belongs() {
         let area = RECT { left: 0, top: 35, right: 1920, bottom: 1200 };
         let normal = RECT { left: 1100, top: 185, right: 1800, bottom: 685 };
-        assert_eq!(home(normal, false, area, SIZE { cx: 684, cy: 492 }), RECT { left: 1108, top: 220, right: 1792, bottom: 712 });
-        assert_eq!(home(normal, true, area, SIZE { cx: 1920, cy: 1165 }), area);
+        let screen = RECT { top: 0, ..area };
+        assert_eq!(home(normal, false, screen, area, SIZE { cx: 684, cy: 492 }), RECT { left: 1108, top: 220, right: 1792, bottom: 712 });
+        assert_eq!(home(normal, true, screen, area, SIZE { cx: 1920, cy: 1165 }), area);
+        let left = |top| RECT { left: -1920, top, right: 0, bottom: 1300 };
+        assert_eq!(home(RECT { left: -900, top: 285, right: -200, bottom: 785 }, false, left(100), left(135), SIZE { cx: 684, cy: 492 }), RECT { left: -892, top: 320, right: -208, bottom: 812 });
     }
 }

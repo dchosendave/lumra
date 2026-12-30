@@ -49,6 +49,7 @@ mod peek;
 mod pics;
 mod preview;
 mod procs;
+mod push;
 mod quiz;
 mod radio;
 mod reader;
@@ -158,7 +159,7 @@ fn fullscreen(on: bool) {
         }
     }
     if let Some(d) = app().dock.get() {
-        d.cover(on);
+        d.look_covered();
     }
     if let Some(i) = app().island.get() {
         i.cover(on);
@@ -260,6 +261,9 @@ impl win::Win for Main {
                 switcher::check();
                 full::check();
                 bar::covered();
+                if let Some(d) = a.dock.get() {
+                    d.follow();
+                }
                 self.resized(h, false);
                 if cfg::stamp() != a.cfg().stamp {
                     apply_settings();
@@ -316,8 +320,14 @@ impl win::Win for Main {
                 a.note_active(unsafe { GetForegroundWindow() });
                 full::check();
                 bar::follow();
+                if let Some(d) = a.dock.get() {
+                    d.follow();
+                }
                 game::check();
                 if game::on() {
+                    if let Some(d) = a.dock.get().filter(|d| d.away()) {
+                        let _ = d.reload(); // it can be seen on its screen
+                    }
                     return Some(LRESULT(1)); // all of this is done when the game is over
                 }
                 let look = (a.light(), sys::transparency());
@@ -453,6 +463,7 @@ impl win::Win for Main {
                     if l.0 > 0 { i.start(l.0 as u32) } else { i.cancel() }
                 },
                 28 => overview::toggle(),
+                38 => if let (Some(d), Some(s)) = (a.dock.get(), std::iter::once(screens::main()).chain(screens::others()).nth(l.0.max(0) as usize)) { d.go(s) },
                 37 => if let Some(d) = a.dock.get() { d.click(l.0.max(0) as usize) }, // for tests
                 29 => { let _ = std::fs::write(cfg::dir().join("overview.txt"), overview::describe()); }
                 36 => { let _ = std::fs::write(cfg::dir().join("banner.txt"), banner::describe()); }
@@ -680,6 +691,7 @@ fn main() -> Result<()> {
                 "genie-list" => 25,
                 "overview" => 28,
                 "dock-click" => 37,
+                "dock-screen" => 38, // 0 is the main one
                 "overview-list" => 29,
                 "window" => 26,
                 "switch-break" => 18,

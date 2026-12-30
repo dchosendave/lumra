@@ -7,12 +7,15 @@ use crate::{
     cfg,
     edge::Edge,
     explorer::{self, Drops, Goal, How},
+    full,
     gfx::*,
     glass::Glass,
     icons::{self, APPS, BIN, Icons},
     jumps,
     menu::{At, Item},
     pace::Pace,
+    push::Door,
+    screens,
     side::{Floor, SIDES, Side, whole},
     stack::{self, Stack},
     sys, taskbar, trace,
@@ -60,6 +63,9 @@ pub struct Dock {
     pub icons: Icons,
     art: RefCell<Option<Art>>,
     floor: Cell<Floor>,       // the screen, seen from where the dock stands
+    screen: Cell<RECT>,       // where it stands
+    leaving: Cell<Option<RECT>>, // on its way to this one
+    doors: RefCell<Vec<Rc<Door>>>, // at the other screens, see push.rs
     room: Cell<(f32, f32)>,   // the part of that edge it can have
     aim: Cell<f32>,           // where the mouse really is, along that edge
     mouse: Cell<Option<f32>>, // follows it smoothly, also kept while the icons shrink back
@@ -435,11 +441,12 @@ fn picture(side: Side, z: &Size, long: f32, high: f32, name: f32, room: (f32, f3
 
 /// Where a menu goes that belongs to this place along the edge, and keeps so far away from it.
 fn beside(f: Floor, along: f32, up: f32) -> At {
-    let (x, up) = (along as i32, up as i32);
+    let (x, y) = f.xy(along.floor(), up.floor());
+    let (x, y) = (x as i32, y as i32);
     match f.side {
-        Side::Bottom => At::Above(x, f.h as i32 - up),
-        Side::Left => At::RightOf(up, x),
-        Side::Right => At::LeftOf(f.w as i32 - up, x),
+        Side::Bottom => At::Above(x, y),
+        Side::Left => At::RightOf(x, y),
+        Side::Right => At::LeftOf(x, y),
     }
 }
 
@@ -516,6 +523,9 @@ impl Dock {
             icons: Icons::new(hwnd),
             art: Default::default(),
             floor: Default::default(),
+            screen: Cell::new(screens::main()),
+            leaving: Default::default(),
+            doors: Default::default(),
             room: Default::default(),
             aim: Default::default(),
             mouse: Default::default(),
@@ -583,11 +593,82 @@ impl Dock {
     }
 
     pub fn layout(&self) -> Result<()> {
+        self.build(true)
+    }
+
+    /// The screen where it stands.
+    pub fn screen(&self) -> RECT {
+        self.screen.get()
+    }
+
+    fn moves(&self) -> bool {
+        app().cfg().b("dock.moves", true)
+    }
+
+    /// It is not on the main screen.
+    pub fn away(&self) -> bool {
+        self.screen.get() != screens::main()
+    }
+
+    /// Slides away and comes out on this screen. At the side it stays on the main one, as another screen may begin there.
+    pub fn go(&self, to: RECT) {
+        if self.side() != Side::Bottom || !self.moves() || self.leaving.get().or(Some(self.screen.get())) == Some(to) {
+            return;
+        }
+        app().menu().close();
+        if let Some(s) = self.stack.get() {
+            s.close();
+        }
+        self.stop();
+        self.leaving.set(Some(to));
+        self.animate();
+    }
+
+    /// Looks whether the screens are still the same, and whether something fills them.
+    pub fn follow(&self) {
+        if !screens::all().contains(&self.screen.get()) {
+            let _ = self.layout(); // that one is gone
+        } else {
+            self.guard();
+        }
+        self.look_covered();
+    }
+
+    /// A full-screen app came or went on the screen of the dock.
+    pub fn look_covered(&self) {
+        let on = full::here(&self.screen.get());
+        if on != self.covered.get() {
+            self.cover(on);
+        }
+    }
+
+    /// Every other screen gets a row of pixels that waits for the mouse, unless something fills it or another screen begins
+    /// below, where the mouse just goes on.
+    fn guard(&self) {
+        let all = screens::all();
+        let on = self.side() == Side::Bottom && self.moves();
+        let want: Vec<RECT> = all.iter().copied().filter(|s| on && *s != self.screen.get() && !screens::goes_down(s, &all)).collect();
+        let gone: Vec<_> = self.doors.borrow_mut().extract_if(.., |d| !want.contains(&d.screen)).collect();
+        for d in gone {
+            d.hear(false);
+            destroy(d.hwnd);
+        }
+        for s in want {
+            let there = self.doors.borrow().iter().any(|d| d.screen == s);
+            if !there && let Ok(d) = Door::new(s) {
+                self.doors.borrow_mut().push(d);
+            }
+        }
+        self.doors.borrow().iter().for_each(|d| d.show(!full::here(&d.screen)));
+    }
+
+    /// `fresh` also reads the icons again.
+    fn build(&self, fresh: bool) -> Result<()> {
         let a = app();
         self.stop();
         self.stand();
         let side = self.side();
-        if a.trying.get() {
+        if a.trying.get() || !fresh {
             // The rest waits until the slider lets go: it moves every full window and reads all icons again.
         } else if a.cfg().b("dock.hide_windows_taskbar", true) {
             taskbar::hide();
@@ -603,16 +684,19 @@ impl Dock {
                 Side::Left => ABE_LEFT,
                 Side::Right => ABE_RIGHT,
             };
-            appbar::reserve(self.hwnd, edge, self.strip(), crate::screens::main());
+            appbar::reserve(self.hwnd, edge, self.strip(), self.screen.get());
         }
-        if !a.trying.get() {
+        if !a.trying.get() && fresh {
             self.icons.renew();
         }
         *self.art.borrow_mut() = None;
         *self.surf.borrow_mut() = None; // made again by reload, in the right size
         let deep = self.deep() as i32;
         match side {
-            Side::Bottom => self.glass.place(0, a.sh - deep, a.sw, deep, a.corner())?,
+            Side::Bottom => {
+                let s = self.screen.get();
+                self.glass.place(s.left, s.bottom - deep, s.right - s.left, deep, a.corner())?
+            },
             Side::Left => self.glass.place(0, 0, deep, a.sh, a.corner())?,
             Side::Right => self.glass.place(a.sw - deep, 0, deep, a.sh, a.corner())?,
         }
@@ -622,6 +706,9 @@ impl Dock {
         self.cover(self.covered.get());
         self.stay(); // a dock that should hide now slides away in a moment
         self.animate();
+        if !a.trying.get() {
+            self.guard();
+        }
         Ok(())
     }
 
@@ -629,10 +716,14 @@ impl Dock {
     fn stand(&self) {
         let a = app();
         let side = Side::of(&a.cfg().s("dock.side", "bottom"));
-        let floor = Floor { side, w: a.sw as f32, h: a.sh as f32 };
+        if side != Side::Bottom || !self.moves() || !screens::all().contains(&self.screen.get()) {
+            self.screen.set(screens::main());
+            self.leaving.set(None);
+        }
+        let floor = Floor::of(side, &self.screen.get());
         self.room.set(if side.upright() { (a.bar.get().map_or(0, |b| b.bottom()) as f32, floor.h) } else { (0.0, floor.w) });
         let was = self.floor.replace(floor);
-        if was.w > 0.0 && was.side != side {
+        if was.w > 0.0 && (was.side, was.x, was.y) != (side, floor.x, floor.y) {
             // The mouse stays where the dock was, and the dock slides in at its new place.
             for c in [&self.inside, &self.real, &self.waking] {
                 c.set(false);
@@ -1000,10 +1091,10 @@ impl Dock {
         }
         let art = art.as_mut().expect("just made");
         let (from, (x, y)) = corner(floor, self.room.get(), surf.w, surf.h);
-        let view = View { floor: Floor { side: floor.side, w: surf.w as f32, h: surf.h as f32 }, from: from as f32, base: base(&z, self.shown.get(), a.scale), z: &z };
+        let view = View { floor: Floor::new(floor.side, surf.w as f32, surf.h as f32), from: from as f32, base: base(&z, self.shown.get(), a.scale), z: &z };
         let t = Instant::now();
         // The window of the glass is as long as the edge of the screen.
-        let under = if floor.side.upright() { Floor { w: self.deep(), ..floor } } else { Floor { h: self.deep(), ..floor } };
+        let under = if floor.side.upright() { Floor::new(floor.side, self.deep(), floor.h) } else { Floor::new(floor.side, floor.w, self.deep()) };
         let p = View { floor: under, from: 0.0, ..view }.area((l, r), (0.0, z.plate()));
         self.glass.shape(p.left, p.top, p.right - p.left, p.bottom - p.top, art.radius)?;
         trace::note("glass", t, 0.0);
@@ -1066,8 +1157,16 @@ impl Dock {
         let calm = self.carry(ms) && calm;
         let want = if inside { 1.0 } else { 0.0 };
         self.grow.set(toward(self.grow.get(), want, 150.0));
-        let show = if !self.autohide() || inside || self.waking.get() || self.linger.get() || self.held.get() || self.drag.borrow().is_some() { 1.0 } else { 0.0 };
-        self.shown.set(toward(self.shown.get(), show, 230.0));
+        let show = if self.leaving.get().is_some() { 0.0 } else if !self.autohide() || inside || self.waking.get() || self.linger.get() || self.held.get() || self.drag.borrow().is_some() { 1.0 } else { 0.0 };
+        self.shown.set(toward(self.shown.get(), show, if self.leaving.get().is_some() { 140.0 } else { 230.0 }));
+        if self.shown.get() == 0.0 && let Some(to) = self.leaving.take() {
+            // From the last screen to the next.
+            appbar::release(self.hwnd);
+            self.screen.set(to);
+            self.covered.set(full::here(&to));
+            let _ = self.build(false);
+            return;
+        }
         let starting = self.bounce.borrow().len();
         self.bounce.borrow_mut().retain(|_, b| !b.over());
         let ended = self.bounce.borrow().len() < starting;
@@ -1433,6 +1532,7 @@ impl Dock {
         }
     }
 
+    /// For tests.
     pub fn describe(&self) -> String {
         let (tiles, boxes, drag, lifted) = (self.tiles.borrow(), self.boxes.borrow(), self.drag.borrow(), self.held_at().filter(|_| self.lifted()));
         let (floor, z) = (self.floor.get(), self.size());
@@ -1717,7 +1817,7 @@ mod tests {
 
     /// The screen of this PC with a dock at this side, and what it has of that edge: the menu bar takes 35 pixels.
     fn stage(side: Side) -> (Floor, (f32, f32)) {
-        (Floor { side, w: 1920.0, h: 1200.0 }, if side.upright() { (35.0, 1200.0) } else { (0.0, 1920.0) })
+        (Floor::new(side, 1920.0, 1200.0), if side.upright() { (35.0, 1200.0) } else { (0.0, 1920.0) })
     }
 
     fn sizes(size: f32, mag: f32, gap: f32) -> cfg::Cfg {
@@ -1754,7 +1854,7 @@ mod tests {
             for shown in [1.0, 0.5, 0.2] {
                 let slide = (1.0 - ease(shown)) * (z.plate() + z.gap + 48.0 * s);
                 let bottom = h as f32 - z.gap + slide;
-                let v = View { floor: Floor { side: Side::Bottom, w: w as f32, h: h as f32 }, from: left as f32, base: base(&z, shown, s), z: &z };
+                let v = View { floor: Floor::new(Side::Bottom, w as f32, h as f32), from: left as f32, base: base(&z, shown, s), z: &z };
                 let close = |a: D2D_RECT_F, b: D2D_RECT_F| assert!([a.left - b.left, a.top - b.top, a.right - b.right, a.bottom - b.bottom].iter().all(|d| d.abs() < 0.001), "{a:?} {b:?}");
                 let (x, q) = boxes[some[1].0];
                 let x = x - left as f32;
@@ -1784,7 +1884,7 @@ mod tests {
                 let name = (200.0, 31.0);
                 let (w, h) = picture(side, &z, long, of(0).height(), name.0, room, s);
                 let (from, (x0, y0)) = corner(f, room, w, h);
-                let v = View { floor: Floor { side, w: w as f32, h: h as f32 }, from: from as f32, base: base(&z, 1.0, s), z: &z };
+                let v = View { floor: Floor::new(side, w as f32, h as f32), from: from as f32, base: base(&z, 1.0, s), z: &z };
                 let on = |r: D2D_RECT_F| rect(r.left + x0 as f32, r.top + y0 as f32, r.right + x0 as f32, r.bottom + y0 as f32);
                 let what = |i: usize, m: f32| format!("{side:?}, icon {i} of {n}, size {size}, growth {mag}, mouse {m}");
                 let within = |r: &D2D_RECT_F, o: &D2D_RECT_F| r.left >= o.left - 0.01 && r.top >= o.top - 0.01 && r.right <= o.right + 0.01 && r.bottom <= o.bottom + 0.01;
@@ -1935,7 +2035,7 @@ mod tests {
         for (cell, (light, busy)) in [(true, false), (false, false), (true, true), (false, true)].into_iter().enumerate() {
             let mut docks = vec![];
             for side in ALL {
-                let (f, room) = (Floor { side, w: sw as f32, h: sh as f32 }, if side.upright() { (bar, sh as f32) } else { (0.0, sw as f32) });
+                let (f, room) = (Floor::new(side, sw as f32, sh as f32), if side.upright() { (bar, sh as f32) } else { (0.0, sw as f32) });
                 let of = |n| Size::of(n, &c, s, room.1 - room.0, side.upright());
                 let (n, z) = (names.len(), of(names.len()));
                 let row = rest(n, 6, 1, &z, room);
@@ -1945,7 +2045,7 @@ mod tests {
                 let name = label_width(&g, names[5], s).unwrap().min(most);
                 let (w, h) = picture(side, &z, row[n + 3] - row[n + 2], of(0).height(), name, room, s);
                 let (from, at) = corner(f, room, w, h);
-                let v = View { floor: Floor { side, w: w as f32, h: h as f32 }, from: from as f32, base: base(&z, 1.0, s), z: &z };
+                let v = View { floor: Floor::new(side, w as f32, h as f32), from: from as f32, base: base(&z, 1.0, s), z: &z };
                 let surf = Surface::new(&g, HWND::default(), w, h).unwrap();
                 let to = surf.canvas();
                 let shown = (0..n).map(|i| Shown { i, at: boxes[i], hop: if busy && i == 1 { z.icon * 0.44 } else { 0.0 }, dot: [None, Some(Dot::Open), None, Some(Dot::Front), None, None, Some(Dot::Open), Some(Dot::Open), None][i] });
