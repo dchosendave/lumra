@@ -445,7 +445,7 @@ impl Genie {
     }
 
     /// The place of a minimised window whose picture has this size.
-    fn place(&self, h: HWND, size: SIZE) -> Option<RECT> {
+    pub fn place(&self, h: HWND, size: SIZE) -> Option<RECT> {
         let fits = |r: &RECT| (r.right - r.left - size.cx).abs() < 3 && (r.bottom - r.top - size.cy).abs() < 3;
         if let Some(r) = self.places.borrow().get(&(h.0 as isize)).copied().filter(fits) {
             return Some(r);

@@ -1285,7 +1285,7 @@ impl Dock {
             _ if id == APPS => crate::show_apps(),
             _ if id == BIN => apps::open("shell:RecycleBinFolder"),
             Some(_) if wins.len() == 1 => if unsafe { IsIconic(front) }.as_bool() { apps::activate(front) } else { apps::minimise(front) },
-            Some(_) => apps::activate(wins[wins.len() - 1]), // go through the app's windows one by one
+            Some(_) => crate::overview::expose(wins), // all of them, to choose one
             None if !wins.is_empty() => apps::activate(wins[0]),
             None => {
                 apps::open(&id);
@@ -1331,6 +1331,10 @@ impl Dock {
         }
         if !v.is_empty() {
             v.push(Item::line());
+        }
+        if t.wins.len() > 1 {
+            let w = t.wins.clone();
+            v.push(Item::new("Show All Windows", move || crate::overview::expose(w.clone())));
         }
         if id == BIN {
             v.push(Item::new("Open", || apps::open("shell:RecycleBinFolder")));

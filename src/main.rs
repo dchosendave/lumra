@@ -454,6 +454,7 @@ impl win::Win for Main {
                     if l.0 > 0 { i.start(l.0 as u32) } else { i.cancel() }
                 },
                 28 => overview::toggle(),
+                37 => if let Some(d) = a.dock.get() { d.click(l.0.max(0) as usize) }, // for tests
                 29 => { let _ = std::fs::write(cfg::dir().join("overview.txt"), overview::describe()); }
                 36 => { let _ = std::fs::write(cfg::dir().join("banner.txt"), banner::describe()); }
                 26 => apps::activate(HWND(l.0 as *mut _)), // from the settings window and tests, like a click on its icon
@@ -677,6 +678,7 @@ fn main() -> Result<()> {
                 "bar-list" => 30,
                 "genie-list" => 25,
                 "overview" => 28,
+                "dock-click" => 37,
                 "overview-list" => 29,
                 "window" => 26,
                 "switch-break" => 18,

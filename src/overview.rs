@@ -1,5 +1,6 @@
 //! Every open window at once. Windows+Tab moves them all to places where none hides another,
 //! still live, and a click on one brings it to the front. The row at the top has Windows' virtual desktops.
+//! The dock shows the windows of one app in the same way, as App Exposé on a Mac: the other windows fade out meanwhile.
 //!
 //! Windows' compositor draws the windows: it shows a thumbnail of each in a window of ours, first at the window's own place
 //! and then at the new one. So nothing really moves, no picture is copied, and it costs nothing while closed.
@@ -60,11 +61,19 @@ enum Now {
 /// One window with its thumbnail, `from` its own place `to` the one in the overview.
 struct Pane {
     h: HWND,
+    small: Option<D2D_RECT_F>, // it is minimised and comes out of the dock. Its place on the screen
     entry: Option<Entry>,
     title: String,
     thumb: Thumb,
     from: D2D_RECT_F,
     to: D2D_RECT_F,
+}
+
+/// A window of another app, while only those of one are shown.
+struct Other {
+    h: HWND,
+    thumb: Thumb,
+    at: D2D_RECT_F,
 }
 
 /// Windows shows another window in ours as long as this lives. A later one lies in front of the earlier ones.
@@ -75,16 +84,22 @@ impl Thumb {
         unsafe { DwmRegisterThumbnail(on, of) }.map(Self)
     }
 
-    fn put(&self, r: &D2D_RECT_F) {
+    fn put(&self, r: &D2D_RECT_F, opacity: f32) {
         let n = |v: f32| v.round() as i32;
         let p = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
             rcDestination: RECT { left: n(r.left), top: n(r.top), right: n(r.right), bottom: n(r.bottom) },
-            opacity: 255,
-            fVisible: true.into(),
+            opacity: (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
+            fVisible: (opacity > 0.0).into(),
             ..Default::default()
         };
         let _ = unsafe { DwmUpdateThumbnailProperties(self.0, &p) };
+    }
+}
+
+impl Thumb {
+    fn size(&self) -> Option<SIZE> {
+        unsafe { DwmQueryThumbnailSourceSize(self.0) }.ok()
     }
 }
 
@@ -97,6 +112,12 @@ impl Drop for Thumb {
 fn mix(a: &D2D_RECT_F, b: &D2D_RECT_F, k: f32) -> D2D_RECT_F {
     let m = |a: f32, b: f32| a + (b - a) * k;
     rect(m(a.left, b.left), m(a.top, b.top), m(a.right, b.right), m(a.bottom, b.bottom))
+}
+/// The largest place of this shape in the middle of an icon.
+fn within(icon: &D2D_RECT_F, shape: &D2D_RECT_F) -> D2D_RECT_F {
+    let ((x, y), (w, h)) = (middle(icon), size(shape));
+    let k = (size(icon).0 / w.max(1.0)).min(size(icon).1 / h.max(1.0)) / 2.0;
+    rect(x - w * k, y - h * k, x + w * k, y + h * k)
 }
 fn size(r: &D2D_RECT_F) -> (f32, f32) {
     (r.right - r.left, r.bottom - r.top)
@@ -222,6 +243,8 @@ struct Overview {
     surf: RefCell<Option<Surface>>,
     icons: Icons,
     panes: RefCell<Vec<Pane>>,
+    only: RefCell<Option<Vec<HWND>>>, // the windows of one app, or all
+    others: RefCell<Vec<Other>>,
     ground: RefCell<Option<Thumb>>, // the desktop
     spaces: RefCell<Spaces>,
     row: RefCell<Vec<(Hit, D2D_RECT_F)>>, // where the desktops are
@@ -240,6 +263,15 @@ thread_local!(static ME: OnceCell<Rc<Overview>> = const { OnceCell::new() });
 
 /// Windows+Tab: opens it, or closes it again.
 pub fn toggle() {
+    show(None)
+}
+
+/// Shows only these windows, which belong to one app, or closes it again.
+pub fn expose(wins: Vec<HWND>) {
+    show(Some(wins))
+}
+
+fn show(only: Option<Vec<HWND>>) {
     let me = ME.with(|m| {
         if m.get().is_none() {
             let _ = m.set(Overview::new().ok()?);
@@ -248,13 +280,13 @@ pub fn toggle() {
     });
     let Some(o) = me else { return };
     match o.now.get() {
-        Now::Closed => {
-            if o.open().is_err() {
-                o.end();
-            }
-        }
-        Now::Closing => o.back(),
-        _ => o.cancel(),
+        Now::Opening | Now::Open => return o.cancel(),
+        Now::Closing if *o.only.borrow() == only => return o.back(),
+        Now::Closing => o.end(),
+        Now::Closed => {}
+    }
+    if o.open(only).is_err() {
+        o.end();
     }
 }
 
@@ -277,6 +309,8 @@ impl Overview {
             surf: Default::default(),
             icons: Icons::new(hwnd),
             panes: Default::default(),
+            only: Default::default(),
+            others: Default::default(),
             ground: Default::default(),
             spaces: Default::default(),
             row: Default::default(),
@@ -294,7 +328,7 @@ impl Overview {
         Ok(o)
     }
 
-    fn open(&self) -> Result<()> {
+    fn open(&self, only: Option<Vec<HWND>>) -> Result<()> {
         let a = app();
         a.menu().close();
         if let Some(s) = a.search.get() {
@@ -305,19 +339,32 @@ impl Overview {
         self.before.set(front);
         let (ground, all) = (unsafe { FindWindowW(w!("Progman"), None)? }, rect(0.0, 0.0, a.sw as f32, a.sh as f32));
         let ground = Thumb::new(self.stage, ground)?;
-        ground.put(&all);
+        ground.put(&all, 1.0);
         *self.ground.borrow_mut() = Some(ground);
-        // Minimised windows are in the dock and stay there, as on a Mac.
+        // Minimised windows are in the dock and stay there, as on a Mac, unless all windows of one app are wanted.
         let edges = |r: RECT| rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
-        let wins: Vec<(HWND, D2D_RECT_F)> = apps::windows().into_iter().filter_map(|h| Some((h, edges(frame(h)?)))).collect();
-        let to = spread(&wins.iter().map(|w| w.1).collect::<Vec<_>>(), self.area(), 44.0 * a.scale);
-        let pane = |((h, from), to): (&(HWND, D2D_RECT_F), D2D_RECT_F)| {
-            let thumb = Thumb::new(self.stage, *h).ok()?;
-            Some(Pane { h: *h, entry: a.entry(*h), title: title(*h), thumb, from: *from, to })
+        let mine = |h: &HWND| only.as_ref().is_none_or(|o| o.contains(h));
+        let place = |h| {
+            let small = only.is_some() && unsafe { IsIconic(h) }.as_bool() && mine(&h);
+            let r = if small { a.genie.get()?.place(h, Thumb::new(self.stage, h).ok()?.size()?)? } else { frame(h)? };
+            Some((h, edges(r), small))
         };
-        // The one at the very back first.
+        let (wins, others): (Vec<_>, Vec<_>) = apps::windows().into_iter().filter_map(place).partition(|w| mine(&w.0));
+        if only.is_some() && wins.is_empty() {
+            return Err(E_FAIL.into());
+        }
+        let to = spread(&wins.iter().map(|w| w.1).collect::<Vec<_>>(), self.area(), 44.0 * a.scale);
+        let pane = |(&(h, at, small), to): (&(HWND, D2D_RECT_F, bool), D2D_RECT_F)| {
+            let thumb = Thumb::new(self.stage, h).ok()?;
+            let icon = small.then(|| a.dock.get()?.place_of(h)).flatten();
+            let from = icon.map_or(at, |i| within(&edges(i), &at));
+            Some(Pane { h, small: small.then_some(at), entry: a.entry(h), title: title(h), thumb, from, to })
+        };
+        // The one at the very back first. The others lie behind, where nothing shows of them once they have faded.
+        *self.others.borrow_mut() = others.iter().rev().filter_map(|&(h, at, _)| Some(Other { h, thumb: Thumb::new(self.stage, h).ok()?, at })).collect();
         *self.panes.borrow_mut() = wins.iter().zip(to).rev().filter_map(pane).collect();
-        *self.spaces.borrow_mut() = Spaces::read();
+        *self.spaces.borrow_mut() = if only.is_some() { Default::default() } else { Spaces::read() };
+        *self.only.borrow_mut() = only;
         for p in self.panes.borrow().iter().filter_map(|p| p.entry.as_ref()) {
             self.icons.want(&p.id, (22.0 * a.scale) as i32);
         }
@@ -402,8 +449,12 @@ impl Overview {
     }
 
     fn place(&self) {
+        let k = self.k.get();
         for p in self.panes.borrow().iter() {
-            p.thumb.put(&mix(&p.from, &p.to, self.k.get()));
+            p.thumb.put(&mix(&p.from, &p.to, k), if p.small.is_some() { 2.0 * k } else { 1.0 });
+        }
+        for o in self.others.borrow().iter() {
+            o.thumb.put(&o.at, 1.0 - k);
         }
     }
 
@@ -426,13 +477,24 @@ impl Overview {
 
     /// Puts the thumbnail of this window in front of the others.
     fn lift(&self, h: HWND) {
+        if let Some(o) = self.others.borrow_mut().iter_mut().find(|o| o.h == h)
+            && let Ok(t) = Thumb::new(self.stage, h)
+        {
+            t.put(&o.at, 1.0 - self.k.get());
+            o.thumb = t;
+        }
         let mut all = self.panes.borrow_mut();
+        if let Some(p) = all.iter_mut().find(|p| p.h == h)
+            && let Some(at) = p.small.take()
+        {
+            p.from = at; // it goes to its place, not back into the dock
+        }
         if let Some(i) = all.iter().position(|p| p.h == h)
             && i + 1 < all.len()
             && let Ok(t) = Thumb::new(self.stage, h)
         {
             let mut p = all.remove(i);
-            t.put(&mix(&p.from, &p.to, self.k.get()));
+            t.put(&mix(&p.from, &p.to, self.k.get()), 1.0);
             p.thumb = t;
             all.push(p);
             self.sel.set(None);
@@ -449,6 +511,8 @@ impl Overview {
         }
         // Give everything back while closed.
         self.panes.borrow_mut().clear();
+        self.others.borrow_mut().clear();
+        *self.only.borrow_mut() = None;
         *self.ground.borrow_mut() = None;
         *self.surf.borrow_mut() = None;
         self.icons.clear();
@@ -569,6 +633,9 @@ impl Overview {
     /// The desktops, in the middle below the menu bar. It comes down while the windows move.
     fn spaces_row(&self, rt: &ID2D1RenderTarget, sel: Option<Hit>) -> Result<Vec<(Hit, D2D_RECT_F)>> {
         let (a, all, k) = (app(), self.spaces.borrow(), self.k.get());
+        if all.names.is_empty() {
+            return Ok(vec![]); // only one app
+        }
         let s = a.scale;
         let f = a.gfx.font(13.0 * s, 600)?;
         let names: Vec<String> = all.names.iter().map(|n| shorten(&a.gfx, &f, n, 160.0 * s)).collect::<Result<_>>()?;
@@ -719,6 +786,13 @@ mod tests {
         let to = spread(&[rect(100.0, 100.0, 500.0, 400.0)], AREA, 55.0);
         assert_eq!(size(&to[0]), (400.0, 300.0));
         assert_eq!(middle(&to[0]), middle(&AREA));
+    }
+
+    #[test]
+    fn a_minimised_window_starts_inside_its_icon() {
+        let icon = rect(100.0, 1000.0, 140.0, 1040.0);
+        assert_eq!(within(&icon, &rect(0.0, 0.0, 1600.0, 800.0)), rect(100.0, 1010.0, 140.0, 1030.0));
+        assert_eq!(within(&icon, &rect(-900.0, 5.0, -500.0, 805.0)), rect(110.0, 1000.0, 130.0, 1040.0));
     }
 
     #[test]
