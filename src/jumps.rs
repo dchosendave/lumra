@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
-        Storage::EnhancedStorage::{PKEY_AppUserModel_IsDestListSeparator, PKEY_Title},
+        Storage::EnhancedStorage::{PKEY_AppUserModel_IsDestListSeparator, PKEY_Link_Arguments, PKEY_Title},
         System::Com::{StructuredStorage::PropVariantToBoolean, *},
         UI::{
             Shell::{PropertiesSystem::IPropertyStore, *},
@@ -143,7 +143,9 @@ fn jump(link: &IShellLinkW) -> Option<Jump> {
         link.GetPath(&mut b, std::ptr::null_mut(), 0).ok()?;
         let exe = text(&b);
         b[0] = 0;
-        let args = link.GetArguments(&mut b).map(|_| text(&b)).ok()?;
+        let args = link.GetArguments(&mut b).map(|_| text(&b)).unwrap_or_default();
+        // Spotify notes what to play only here.
+        let args = if args.is_empty() { value(&PKEY_Link_Arguments).map(|v| v.to_string()).unwrap_or_default() } else { args };
         b[0] = 0;
         let dir = link.GetWorkingDirectory(&mut b).map(|_| text(&b)).unwrap_or_default();
         let mut name = value(&PKEY_Title).map(|v| v.to_string()).unwrap_or_default();
@@ -215,6 +217,9 @@ mod tests {
             l.SetArguments(PCWSTR(wide(args).as_ptr())).unwrap();
             let s: IPropertyStore = l.cast().unwrap();
             s.SetValue(&PKEY_Title, &StructuredStorage::PROPVARIANT::from(name)).unwrap();
+            if args.is_empty() {
+                s.SetValue(&PKEY_Link_Arguments, &StructuredStorage::PROPVARIANT::from("--there")).unwrap();
+            }
             s.Commit().unwrap();
             let to = SHCreateMemStream(None).unwrap();
             l.cast::<IPersistStream>().unwrap().Save(&to, true).unwrap();
@@ -239,6 +244,7 @@ mod tests {
         let all = parse(&file);
         assert_eq!(all.iter().map(|g| (g.name.as_str(), g.all.len())).collect::<Vec<_>>(), [("Folder", 2), ("", 1)]);
         assert_eq!((all[0].all[0].name.as_str(), all[0].all[0].args.as_str()), ("one", "--a \"b c\""));
+        assert_eq!(all[0].all[1].args, "--there");
         assert!(all[0].all[0].exe.eq_ignore_ascii_case(&exe));
         let sorted = few(all);
         assert_eq!(sorted[0].all[0].name, "New private window", "what it can do comes first");
@@ -264,7 +270,7 @@ mod tests {
         for id in std::env::var("LOOK").unwrap().split('|') {
             let t = std::time::Instant::now();
             let all = of([id]);
-            println!("{id}: {:?} in {:?}", all.iter().map(|g| (if g.name.is_empty() { g.all.iter().map(|j| j.name.clone()).collect() } else { vec![g.name.clone()] }, g.all.len())).collect::<Vec<_>>(), t.elapsed());
+            println!("without arguments: {} {id}: {:?} in {:?}", all.iter().flat_map(|g| &g.all).filter(|j| j.args.is_empty()).count(), all.iter().map(|g| (if g.name.is_empty() { g.all.iter().map(|j| j.name.clone()).collect() } else { vec![g.name.clone()] }, g.all.len())).collect::<Vec<_>>(), t.elapsed());
         }
     }
 }
