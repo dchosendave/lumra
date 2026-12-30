@@ -16,7 +16,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::*,
-        Graphics::{Direct2D::*, Gdi::*},
+        Graphics::Direct2D::*,
         System::Ole::OleInitialize,
         UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*},
     },
@@ -138,6 +138,7 @@ fn install(gfx: Gfx, compose: Compose, scale: f32, main: HWND) -> &'static App {
         power_drops: Default::default(),
         menu: Default::default(),
         bar: Default::default(),
+        bars: Default::default(),
         dock: Default::default(),
         search: Default::default(),
         control: Default::default(),
@@ -270,9 +271,7 @@ impl Frame {
 
     /// The part of the screen that the bar and the dock leave free.
     pub fn room(&self) -> RECT {
-        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut m) };
-        m.rcWork
+        crate::screens::room(self.hwnd)
     }
 
     /// Takes over the size that the window has now. True when it is another one.

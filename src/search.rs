@@ -62,6 +62,7 @@ pub struct Search {
     files: RefCell<Vec<Hit>>,
     sel: Cell<usize>,
     grid: Cell<bool>,
+    screen: Cell<RECT>, // where it opened
     clips: Cell<bool>,   // the list shows what was copied lately
     scroll: Cell<usize>, // first visible row
     before: Cell<HWND>,  // the window that was in front
@@ -86,6 +87,7 @@ impl Search {
             files: Default::default(),
             sel: Default::default(),
             grid: Default::default(),
+            screen: Default::default(),
             clips: Default::default(),
             before: Default::default(),
             waits: Default::default(),
@@ -99,7 +101,8 @@ impl Search {
         Ok(s)
     }
 
-    pub fn toggle(&self, grid: bool) -> Result<()> {
+    /// Opens on this screen, or closes.
+    pub fn toggle(&self, grid: bool, screen: RECT) -> Result<()> {
         if self.open.get() {
             self.close();
             if self.grid.get() == grid {
@@ -112,6 +115,7 @@ impl Search {
         if front != self.hwnd {
             self.before.set(front); // or it is the same as before, when the grid turns into the list
         }
+        self.screen.set(screen);
         self.clips.set(false);
         self.typed.borrow_mut().clear();
         self.caret.set(0);
@@ -119,7 +123,7 @@ impl Search {
         self.grid.set(grid);
         self.scroll.set(0);
         let (w, h) = ((740.0 * a.scale) as i32, (600.0 * a.scale) as i32);
-        let (x, y) = ((a.sw - w) / 2, (a.sh as f32 * TOP) as i32);
+        let (x, y) = self.corner(w);
         *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, w, h)?);
         self.glass.place(x, y, w, h, 0.0)?;
         if grid {
@@ -152,7 +156,7 @@ impl Search {
             return Ok(());
         }
         if !self.open.get() || self.grid.get() {
-            self.toggle(false)?;
+            self.toggle(false, crate::screens::main())?;
         }
         self.show_clips(true);
         Ok(())
@@ -163,6 +167,12 @@ impl Search {
         self.typed.borrow_mut().clear();
         self.caret.set(0);
         self.typed_changed();
+    }
+
+    /// In the middle of its screen, a little below the top.
+    fn corner(&self, w: i32) -> (i32, i32) {
+        let s = self.screen.get();
+        ((s.left + s.right - w) / 2, s.top + ((s.bottom - s.top) as f32 * TOP) as i32)
     }
 
     pub fn close(&self) {
@@ -383,7 +393,8 @@ impl Search {
         *self.boxes.borrow_mut() = boxes;
         let to = surf.canvas();
         pics.iter().for_each(|p| self.icons.paint(&to, p.0, p.1, p.2, p.3));
-        surf.present((a.sw - surf.w) / 2, (a.sh as f32 * TOP) as i32, 255)
+        let (x, y) = self.corner(surf.w);
+        surf.present(x, y, 255)
     }
 
     fn at(&self, l: LPARAM) -> Option<usize> {

@@ -8,11 +8,11 @@ fn data(h: HWND) -> APPBARDATA {
     APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, uCallbackMessage: NOTIFY, lParam: LPARAM(crate::tray::mark()), ..Default::default() }
 }
 
-/// Reserves `size` pixels at this edge (`ABE_TOP` and so on) and returns the granted rectangle.
-pub fn reserve(h: HWND, edge: u32, size: i32, sw: i32, sh: i32) -> RECT {
+/// Reserves `size` pixels at this edge (`ABE_TOP` and so on) of a screen and returns the granted rectangle.
+pub fn reserve(h: HWND, edge: u32, size: i32, screen: RECT) -> RECT {
     let mut d = data(h);
     d.uEdge = edge;
-    d.rc = strip(RECT { left: 0, top: 0, right: sw, bottom: sh }, edge, size);
+    d.rc = strip(screen, edge, size);
     unsafe {
         SHAppBarMessage(ABM_NEW, &mut d); // harmless if already registered
         SHAppBarMessage(ABM_QUERYPOS, &mut d);

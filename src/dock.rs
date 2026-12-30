@@ -603,7 +603,7 @@ impl Dock {
                 Side::Left => ABE_LEFT,
                 Side::Right => ABE_RIGHT,
             };
-            appbar::reserve(self.hwnd, edge, self.strip(), a.sw, a.sh);
+            appbar::reserve(self.hwnd, edge, self.strip(), crate::screens::main());
         }
         if !a.trying.get() {
             self.icons.renew();

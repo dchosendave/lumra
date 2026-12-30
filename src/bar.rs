@@ -8,6 +8,7 @@ use crate::{
     extras::Extras,
     gfx::*,
     menu::{At, Item},
+    screens,
     signs::{Sign, draw_battery, sign},
     sys::{self, Net},
     taskbar,
@@ -65,11 +66,116 @@ pub struct Bar {
     drawn: RefCell<String>,
     white: Cell<bool>,
     y: Cell<i32>,
+    screen: RECT,
+    main: bool, // the one of the main screen, which also has the icons of other programs
+    under: Cell<bool>, // something fills its screen, so it lies behind
     pub extras: Extras,
 }
 
+/// What the bars show. It is read once for all of them.
+struct Now {
+    name: String,
+    clock: String,
+    bat: sys::Battery,
+    net: Net,
+    vol: Option<(u32, bool)>,
+    stats: Vec<(&'static str, String)>,
+    used: Option<RECT>, // the screen in use, when there are several bars
+}
+
+impl Now {
+    fn read() -> Self {
+        let a = app();
+        let c = a.cfg();
+        let mut stats = vec![];
+        if c.b("bar.show_ram", false) {
+            stats.push(("RAM", format!("{}%", sys::memory().0)));
+        }
+        if c.b("bar.show_cpu", false) {
+            stats.push(("CPU", format!("{}%", a.cpu.read())));
+        }
+        let h = a.active.get();
+        let used = || if !h.is_invalid() && unsafe { IsWindow(Some(h)) }.as_bool() { screens::of(h) } else { screens::main() };
+        Self {
+            name: app_name(),
+            clock: sys::clock(&c.s("bar.clock_date", "ddd MMM d"), &c.s("bar.clock_time", "h:mm tt")),
+            bat: sys::battery(),
+            net: sys::net(),
+            vol: sys::volume(),
+            stats,
+            used: (!a.bars.borrow().is_empty()).then(used),
+        }
+    }
+}
+
+fn app_name() -> String {
+    let h = app().active.get();
+    let alive = !h.is_invalid() && unsafe { IsWindow(Some(h)) }.as_bool();
+    alive.then(|| app().entry(h)).flatten().map_or("Desktop".into(), |e| e.name)
+}
+
+/// Draws all bars again, where something changed.
+pub fn refresh() {
+    if let Some(b) = app().bar.get() {
+        let now = Now::read();
+        let _ = b.draw(&now);
+        app().bars.borrow().iter().for_each(|b| drop(b.draw(&now)));
+    }
+}
+
+/// The same without the main screen, where a game is.
+pub fn refresh_others() {
+    if !app().bars.borrow().is_empty() {
+        let now = Now::read();
+        app().bars.borrow().iter().for_each(|b| drop(b.draw(&now)));
+    }
+}
+
+/// Follows the settings, on every screen.
+pub fn layout() {
+    if let Some(b) = app().bar.get() {
+        let _ = b.layout();
+        app().bars.borrow().iter().for_each(|b| drop(b.layout()));
+        follow();
+    }
+}
+
+/// A screen may have come, gone or moved: each one but the main one gets a bar of its own.
+pub fn follow() {
+    let a = app();
+    if a.bar.get().is_none() {
+        return;
+    }
+    let want = if a.cfg().b("bar.all_screens", true) { screens::others() } else { vec![] };
+    let gone: Vec<_> = a.bars.borrow_mut().extract_if(.., |b| !want.contains(&b.screen)).collect();
+    if !gone.is_empty() {
+        close_all();
+    }
+    for b in gone {
+        appbar::release(b.hwnd);
+        destroy(b.hwnd);
+    }
+    for s in want {
+        if !a.bars.borrow().iter().any(|b| b.screen == s) && let Ok(b) = Bar::new(s, false) {
+            a.bars.borrow_mut().push(b.clone());
+            let _ = b.layout();
+        }
+    }
+    covered();
+}
+
+/// A video or a game that fills another screen lies in front of the bar there.
+pub fn covered() {
+    for b in app().bars.borrow().iter() {
+        let on = crate::full::covers(&b.screen);
+        if b.under.replace(on) != on {
+            let _ = unsafe { SetWindowPos(b.hwnd, Some(if on { HWND_BOTTOM } else { HWND_TOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        }
+    }
+}
+
 impl Bar {
-    pub fn new() -> Result<Rc<Self>> {
+    pub fn new(screen: RECT, main: bool) -> Result<Rc<Self>> {
         let b = Rc::new(Self {
             hwnd: create(w!("lumra bar"), false)?,
             surf: Default::default(),
@@ -78,7 +184,10 @@ impl Bar {
             way: Default::default(),
             drawn: Default::default(),
             white: Cell::new(true),
-            y: Cell::new(0),
+            y: Cell::new(screen.top),
+            screen,
+            main,
+            under: Default::default(),
             extras: Default::default(),
         });
         attach(b.hwnd, b.clone());
@@ -89,9 +198,9 @@ impl Bar {
         let a = app();
         let h = (a.cfg().n("bar.height", 28.0, 20.0, 60.0) * a.scale).round() as i32;
         if !a.trying.get() {
-            self.y.set(appbar::reserve(self.hwnd, ABE_TOP, h, a.sw, a.sh).top); // moves every full window, so only once
+            self.y.set(appbar::reserve(self.hwnd, ABE_TOP, h, self.screen).top); // moves every full window, so only once
         }
-        *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, a.sw, h)?);
+        *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, self.wide(), h)?);
         self.pick_ink();
         self.drawn.borrow_mut().clear();
         self.refresh()?;
@@ -106,9 +215,13 @@ impl Bar {
         let white = match app().cfg().s("bar.text", "auto").as_str() {
             "white" => true,
             "black" => false,
-            _ => luma(app().sw * 2 / 5, self.y.get(), app().sw / 5, self.surf.borrow().as_ref().map_or(20, |s| s.h)) < 0.62,
+            _ => luma(self.screen.left + self.wide() * 2 / 5, self.y.get(), self.wide() / 5, self.surf.borrow().as_ref().map_or(20, |s| s.h)) < 0.62,
         };
         self.white.set(white);
+    }
+
+    fn wide(&self) -> i32 {
+        self.screen.right - self.screen.left
     }
 
     pub fn top(&self) -> i32 {
@@ -119,29 +232,22 @@ impl Bar {
         self.y.get() + self.surf.borrow().as_ref().map_or(0, |s| s.h)
     }
 
-    pub fn app_name(&self) -> String {
-        let h = app().active.get();
-        let alive = !h.is_invalid() && unsafe { IsWindow(Some(h)) }.as_bool();
-        alive.then(|| app().entry(h)).flatten().map_or("Desktop".into(), |e| e.name)
+    pub fn refresh(&self) -> Result<()> {
+        self.draw(&Now::read())
     }
 
-    pub fn refresh(&self) -> Result<()> {
+    fn draw(&self, now: &Now) -> Result<()> {
         let a = app();
         let c = a.cfg();
-        let name = self.app_name();
-        let clock = sys::clock(&c.s("bar.clock_date", "ddd MMM d"), &c.s("bar.clock_time", "h:mm tt"));
-        let (bat, net, vol) = (sys::battery(), sys::net(), sys::volume());
-        let mut stats = vec![];
-        if c.b("bar.show_ram", false) {
-            stats.push(("RAM", format!("{}%", sys::memory().0)));
-        }
-        if c.b("bar.show_cpu", false) {
-            stats.push(("CPU", format!("{}%", a.cpu.read())));
-        }
+        let Now { name, clock, bat, net, vol, stats, used } = now;
+        let (bat, vol) = (*bat, *vol);
         let marked = self.opened.get().filter(|_| a.bar_busy());
         let waves = vol.map(|(p, m)| if m || p == 0 { 0 } else if p < 34 { 1 } else if p < 67 { 2 } else { 3 });
+        // As on a Mac, the bar of a screen that is not in use steps back.
+        let dim = marked.is_none() && used.is_some_and(|u| u != self.screen);
+        let extras = if self.main { self.extras.key() } else { String::new() };
         // Only redraw when something visible changed.
-        let key = format!("{name}|{clock}|{bat:?}|{net:?}|{waves:?}|{stats:?}|{marked:?}|{}|{}", self.white.get(), self.extras.key());
+        let key = format!("{name}|{clock}|{bat:?}|{net:?}|{waves:?}|{stats:?}|{marked:?}|{dim}|{}|{extras}", self.white.get());
         if *self.drawn.borrow() == key {
             return Ok(());
         }
@@ -152,8 +258,8 @@ impl Bar {
         let mut zones = vec![];
         surf.draw(|rt| {
             let v = if self.white.get() { 1.0 } else { 0.0 };
-            let ink = brush(rt, rgba(v, v, v, 0.96))?;
-            let faint = brush(rt, rgba(v, v, v, 0.45))?;
+            let ink = brush(rt, rgba(v, v, v, if dim { 0.5 } else { 0.96 }))?;
+            let faint = brush(rt, rgba(v, v, v, if dim { 0.25 } else { 0.45 }))?;
             let pill = brush(rt, rgba(v, v, v, 0.18))?;
             let shade = brush(rt, rgba(0.0, 0.0, 0.0, if self.white.get() { 0.10 } else { 0.012 }))?;
             unsafe { rt.FillRectangle(&rect(0.0, 0.0, w, h), &shade) };
@@ -181,10 +287,10 @@ impl Bar {
             }
             // right side, from the edge inwards
             let mut x = w - 8.0 * s;
-            let tw = text_width(&a.gfx, &plain, &steady(&clock))?;
+            let tw = text_width(&a.gfx, &plain, &steady(clock))?;
             let l = x - tw - 16.0 * s;
             hot(Zone::Clock, l, x);
-            text(rt, &plain, &clock, rect(l + 8.0 * s, 0.0, x, h), &ink, Align::Left);
+            text(rt, &plain, clock, rect(l + 8.0 * s, 0.0, x, h), &ink, Align::Left);
             zones.push((l, x, Zone::Clock));
             x = l;
             let mut symbol = |z: Zone, g: Sign, x: &mut f32, b: &ID2D1SolidColorBrush| {
@@ -235,12 +341,12 @@ impl Bar {
                 zones.push((l, x, Zone::Stats));
                 x = l;
             }
-            if let Some((l, r)) = self.extras.draw(rt, x, h, self.white.get(), marked == Some(Zone::More))? {
+            if self.main && let Some((l, r)) = self.extras.draw(rt, x, h, self.white.get(), marked == Some(Zone::More))? {
                 zones.push((l, r, Zone::More));
             }
             Ok(())
         })?;
-        surf.present(0, self.y.get(), 255)?;
+        surf.present(self.screen.left, self.y.get(), 255)?;
         *self.zones.borrow_mut() = zones;
         *self.drawn.borrow_mut() = key;
         Ok(())
@@ -259,14 +365,14 @@ impl Bar {
             way.clear();
             return;
         }
-        let y = y + self.y.get();
+        let (at, x, y) = (x, x + self.screen.left, y + self.y.get());
         while way.len() > 1 && way[0].0.elapsed() > Duration::from_millis(120) {
             way.pop_front();
         }
         let from = way.front().map(|w| (w.1, w.2));
         way.push_back((Instant::now(), x, y));
         drop(way);
-        let Some(z) = self.other(x) else { return };
+        let Some(z) = self.other(at) else { return };
         if from.is_some_and(|f| m.wanted(f, (x, y))) {
             unsafe { SetTimer(Some(self.hwnd), WAIT, PATIENCE, None) };
         } else {
@@ -291,7 +397,8 @@ impl Bar {
         let h = self.surf.borrow().as_ref().map_or(0, |s| s.h);
         let mut t = format!("open={:?}\n", self.opened.get().filter(|_| app().menu().open.get()));
         for (l, r, z) in self.zones.borrow().iter() {
-            t += &format!("{z:?} {} {} {} {}\n", *l as i32, self.y.get(), *r as i32, self.y.get() + h);
+            let x = self.screen.left;
+            t += &format!("{z:?} {} {} {} {}\n", x + *l as i32, self.y.get(), x + *r as i32, self.y.get() + h);
         }
         t + &app().menu().place()
     }
@@ -307,11 +414,11 @@ impl Bar {
 
     pub fn click(&self, z: Zone) -> Result<()> {
         let a = app();
-        let x = self.zones.borrow().iter().find(|i| i.2 == z).map_or(0.0, |i| i.0) as i32;
+        let x = self.zones.borrow().iter().find(|i| i.2 == z).map_or(0.0, |i| i.0) as i32 + self.screen.left;
         let at = At::Below(x, self.y.get() + self.surf.borrow().as_ref().map_or(0, |s| s.h) + (4.0 * a.scale) as i32);
         let items = match z {
             Zone::Logo => logo_items(),
-            Zone::App => app_items(&self.app_name()),
+            Zone::App => app_items(&app_name()),
             Zone::Go => go_items(),
             Zone::Window => window_items(),
             Zone::Stats | Zone::Battery => power_items(),
@@ -323,8 +430,7 @@ impl Bar {
             Zone::Volume => volume_items(),
             Zone::More => self.extras.menu(),
             Zone::Search => {
-                crate::toggle_search();
-                return Ok(());
+                return a.search.get().map_or(Ok(()), |s| s.toggle(false, self.screen));
             }
             Zone::Control => {
                 let c = match a.control.get() {
@@ -335,9 +441,9 @@ impl Bar {
                     }
                 };
                 let At::Below(_, y) = at else { return Ok(()) };
-                c.show(a.sw, y)?;
-                self.opened.set(Some(z));
-                return self.refresh();
+                c.show(self.screen.right, y)?;
+                self.mark(z);
+                return Ok(());
             }
             Zone::Clock => {
                 let c = match a.center.get() {
@@ -348,14 +454,22 @@ impl Bar {
                     }
                 };
                 let At::Below(_, y) = at else { return Ok(()) };
-                c.show(y)?;
-                self.opened.set(Some(z));
-                return self.refresh();
+                c.show(self.screen, y)?;
+                self.mark(z);
+                return Ok(());
             }
         };
         a.menu().show(at, items)?;
+        self.mark(z);
+        Ok(())
+    }
+
+    /// The list of this title is open now, and none of another bar.
+    fn mark(&self, z: Zone) {
+        let a = app();
+        a.bar.get().into_iter().chain(a.bars.borrow().iter()).for_each(|b| b.opened.set(None));
         self.opened.set(Some(z));
-        self.refresh()
+        refresh();
     }
 }
 
@@ -516,8 +630,7 @@ fn window_items() -> Vec<Item> {
 /// Fits a window into the free area, half of it or all of it.
 fn tile(h: HWND, left: Option<bool>) {
     unsafe {
-        let (mut wa, mut outer, mut seen) = (RECT::default(), RECT::default(), RECT::default());
-        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as *mut _), Default::default());
+        let (mut wa, mut outer, mut seen) = (screens::room(h), RECT::default(), RECT::default());
         let _ = ShowWindow(h, SW_RESTORE);
         let _ = GetWindowRect(h, &mut outer);
         let _ = DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as *mut _, size_of::<RECT>() as u32);
@@ -561,7 +674,7 @@ fn volume_items() -> Vec<Item> {
 
 impl Win for Bar {
     fn msg(&self, _: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-        if self.extras.heard(self, m, w, l) {
+        if self.main && self.extras.heard(self, m, w, l) {
             return Some(LRESULT(0));
         }
         match m {
@@ -571,7 +684,7 @@ impl Win for Bar {
                 let mut p = POINT::default();
                 // It stayed on that title after all.
                 if GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == self.hwnd
-                    && let Some(z) = self.other(p.x)
+                    && let Some(z) = self.other(p.x - self.screen.left)
                 {
                     let _ = self.click(z);
                 }
@@ -591,11 +704,11 @@ impl Win for Bar {
                 let _ = self.refresh();
             }
             appbar::NOTIFY => match w.0 as u32 {
+                ABN_FULLSCREENAPP if !self.main => covered(),
                 ABN_FULLSCREENAPP => crate::full::said(l.0 != 0),
                 ABN_POSCHANGED => {
-                    let a = app();
                     let hh = self.surf.borrow().as_ref().map_or(0, |s| s.h);
-                    self.y.set(appbar::reserve(self.hwnd, ABE_TOP, hh, a.sw, a.sh).top);
+                    self.y.set(appbar::reserve(self.hwnd, ABE_TOP, hh, self.screen).top);
                 }
                 _ => {}
             },

@@ -403,8 +403,8 @@ pub fn heard(l: LPARAM) {
             d.edge(true); // a hidden dock comes out, so one sees what changes
         }
     }
-    if let (Some(b), true) = (a.bar.get(), key.starts_with("bar.")) {
-        let _ = b.layout();
+    if key.starts_with("bar.") {
+        crate::bar::layout();
     }
 }
 

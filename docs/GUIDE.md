@@ -31,12 +31,13 @@ Everything Lumra does, and how to change it. The short version is in the [README
 - **Icons of other programs**: chat apps, VPNs, Steam and others put small icons into the Windows taskbar. With `tray = true` under `[bar]`, or the switch in Desktop Settings > Menu Bar, they appear in the menu bar, left of the other symbols. Click, double-click and right-click go to the program as in Windows. When there are many, a chevron shows and hides the rest; right-click it to choose which programs stay behind it. This is off by default because it is new: while it is on, programs find a window of Lumra before the Windows taskbar, and it passes everything on. When Lumra ends, they find the taskbar again. Small windows that programs open from their icon may still appear at the bottom, and tools that change the Windows taskbar may not work together with it.
 - **Notification banners** (Settings > Menu Bar, off at first): a new notification slides in at the top right and leaves after five seconds, or stays while the mouse is on it. Click it to open the app, use the cross to clear it, or push it to the right to send it away; it then stays in Notification Center. There are none in full screen, while a recording covers the screen, in Do not disturb, or while the PC is locked. Meanwhile the window of Windows' own banners is fully transparent and lets the mouse through; their sounds stay, and no setting of Windows changes. It can be seen again as soon as you switch this off, quit, or Lumra crashes, and always after signing in again. Alarms, calls from Phone Link and questions of Windows keep Windows' banner, because they have buttons. Apps whose banners you switched off in Windows get none here either. This finds that window on an English Windows; in other languages both banners show. What a notification says is never saved or sent anywhere.
 - Click the clock for **Notification Center**: your notifications, stacked by app, and a calendar. Click a stack to open it, the cross to clear it. It reads the same list as Windows, so what you clear is gone there too.
+- With more than one screen, **every screen has a menu bar**, and its menus open there. The bars of the screens you are not using are dimmed. The Island, the icons of other programs and the dock are on the main screen. To have only one bar, set `all_screens = false` under `[bar]`.
 - Scroll on the menu bar to change the volume.
 - Tray icons of other programs: **⌘ menu, Show Windows Taskbar**.
 
 ## Game mode
 
-While a game has the whole screen, the desktop stops what nobody can see then: the menu bar, the dock and the widgets are not updated, and no banners appear. When you leave the game, also for a moment, everything goes on at once.
+While a game has the whole screen, the desktop stops what nobody can see then: the menu bar of that screen, the dock and the widgets are not updated, and no banners appear. When you leave the game, also for a moment, everything goes on at once.
 
 The programs you choose in Desktop Settings > Game Mode run slower meanwhile. They get a lower priority and what Windows calls efficiency mode, stay open, and have what they had before as soon as you leave the game. How they were stands in `slowed.txt` until then, so that a crash does not leave them slow (`lumra restore` undoes it too). Programs that run as an administrator cannot be changed. Windows, the sound, and programs of Riot and of known anti-cheat makers are never slowed, also when they are on the list.
 
@@ -59,6 +60,7 @@ Everything is kept in one text file, `%USERPROFILE%\.config\lumra\config.toml`. 
 | `look.corner` | corner roundness |
 | `look.font` | `Inter`, which comes with Lumra, or the name of any installed font |
 | `bar.height`, `bar.text`, `bar.clock_date`, `bar.clock_time` | size, text colour and clock format |
+| `bar.all_screens` | a menu bar on every screen, or `false` for only the main one |
 | `bar.show_cpu`, `bar.show_ram`, `bar.show_battery_percent` | extra readouts |
 | `widgets.cards`, `widgets.seconds` | the widgets on the desktop, and the second hand of the clock |
 | `bar.tray`, `bar.tray_hide` | the icons of other programs in the menu bar, and which of them stay behind the chevron |

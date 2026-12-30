@@ -52,6 +52,7 @@ mod procs;
 mod quiz;
 mod radio;
 mod reader;
+mod screens;
 mod search;
 mod settings;
 mod sheets;
@@ -103,7 +104,7 @@ pub fn restart() {
 
 pub fn toggle_search() {
     if let Some(s) = app().search.get() {
-        let _ = s.toggle(false);
+        let _ = s.toggle(false, screens::main());
     }
 }
 pub fn show_clips() {
@@ -113,7 +114,7 @@ pub fn show_clips() {
 }
 pub fn show_apps() {
     if let Some(s) = app().search.get() {
-        let _ = s.toggle(true);
+        let _ = s.toggle(true, screens::main());
     }
 }
 
@@ -209,14 +210,10 @@ impl Main {
 }
 
 fn refresh() {
-    if let Some(b) = app().bar.get() {
-        let _ = b.refresh();
-    }
+    bar::refresh();
 }
 fn relayout() {
-    if let Some(b) = app().bar.get() {
-        let _ = b.layout();
-    }
+    bar::layout();
     extras::layout();
     island::layout();
     if let Some(d) = app().dock.get() {
@@ -262,6 +259,7 @@ impl win::Win for Main {
                 a.note_active(unsafe { GetForegroundWindow() });
                 switcher::check();
                 full::check();
+                bar::covered();
                 self.resized(h, false);
                 if cfg::stamp() != a.cfg().stamp {
                     apply_settings();
@@ -270,6 +268,7 @@ impl win::Win for Main {
                 if game::on() {
                     // Nothing of the desktop can be seen. Only what holds back the banners and the taskbar goes on.
                     banner::tick();
+                    bar::refresh_others(); // the other screens can still be seen
                     if taskbar::is_hidden_by_us() {
                         taskbar::keep_hidden();
                     }
@@ -316,6 +315,7 @@ impl win::Win for Main {
                 // Store apps become active before their window is ready, so look again now.
                 a.note_active(unsafe { GetForegroundWindow() });
                 full::check();
+                bar::follow();
                 game::check();
                 if game::on() {
                     return Some(LRESULT(1)); // all of this is done when the game is over
@@ -404,9 +404,7 @@ impl win::Win for Main {
             }
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED => {
                 self.resized(h, false);
-                if let Some(b) = a.bar.get() {
-                    b.pick_ink();
-                }
+                a.bar.get().into_iter().chain(a.bars.borrow().iter()).for_each(|b| b.pick_ink());
                 if m == WM_SETTINGCHANGE && w.0 == SPI_SETDESKWALLPAPER.0 as usize {
                     lock::follow();
                 }
@@ -425,7 +423,7 @@ impl win::Win for Main {
                 3 => if let Some(d) = a.dock.get() { d.pretend(l.0) },
                 4 => if let Some(d) = a.dock.get() { let _ = d.context(l.0 as usize); },
                 5 => if let Some(d) = a.dock.get() { let _ = std::fs::write(cfg::dir().join("dock.txt"), d.describe()); },
-                30 => if let Some(b) = a.bar.get() { let _ = std::fs::write(cfg::dir().join("bar.txt"), b.describe()); },
+                30 => if let Some(b) = a.bar.get() { let _ = std::fs::write(cfg::dir().join("bar.txt"), b.describe() + &a.bars.borrow().iter().map(|b| b.describe()).collect::<String>()); },
                 6 => toggle_search(),
                 7 => show_apps(),
                 17 => { let _ = std::fs::write(cfg::dir().join("switch.txt"), switcher::describe()); }
@@ -541,6 +539,7 @@ fn run() -> Result<i32> {
             power_drops: Cell::new(0),
             menu: Default::default(),
             bar: Default::default(),
+            bars: Default::default(),
             dock: Default::default(),
             search: Default::default(),
             control: Default::default(),
@@ -553,7 +552,7 @@ fn run() -> Result<i32> {
         let _ = a.menu.set(menu::Menu::new(&a.compose)?);
         a.note_active(GetForegroundWindow());
         if a.cfg().b("bar.enabled", true) {
-            let _ = a.bar.set(bar::Bar::new()?);
+            let _ = a.bar.set(bar::Bar::new(screens::main(), true)?);
         }
         if a.cfg().b("dock.enabled", true) {
             let _ = a.dock.set(dock::Dock::new(&a.compose)?);
@@ -597,6 +596,7 @@ fn run() -> Result<i32> {
         if let Some(b) = a.bar.get() {
             appbar::release(b.hwnd);
         }
+        a.bars.borrow().iter().for_each(|b| appbar::release(b.hwnd));
         widgets::close();
         if let Some(d) = a.dock.get() {
             appbar::release(d.hwnd);

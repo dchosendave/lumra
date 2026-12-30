@@ -10,6 +10,7 @@ font = "Inter"          # Inter (comes with Lumra, close to Apple's font) or the
 enabled = true
 height = 28
 text = "auto"           # auto (picks white or black from the wallpaper), white or black
+all_screens = true       # every screen has a menu bar, as on a Mac. false = only the main one
 clock_date = "ddd MMM d"
 clock_time = "h:mm tt"
 show_cpu = false        # adds CPU use to the bar

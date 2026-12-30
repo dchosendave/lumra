@@ -8,7 +8,7 @@ use crate::{
 use windows::{
     Win32::{
         Foundation::*,
-        Graphics::{Gdi::*, Imaging::*},
+        Graphics::Imaging::*,
         System::Com::*,
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
@@ -208,16 +208,6 @@ pub struct View {
     pub s: f32,
 }
 
-fn screens() -> Vec<RECT> {
-    unsafe extern "system" fn one(_: HMONITOR, _: HDC, r: *mut RECT, v: LPARAM) -> BOOL {
-        unsafe { (*(v.0 as *mut Vec<RECT>)).push(*r) };
-        true.into()
-    }
-    let mut v: Vec<RECT> = vec![];
-    let _ = unsafe { EnumDisplayMonitors(None, None, Some(one), LPARAM(&mut v as *mut _ as isize)) };
-    v
-}
-
 pub fn whole() -> (i32, i32, i32, i32) {
     let m = |i| unsafe { GetSystemMetrics(i) };
     (m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN), m(SM_CXVIRTUALSCREEN), m(SM_CYVIRTUALSCREEN))
@@ -234,7 +224,7 @@ impl View {
             p.unwrap_or_else(|| vec![wall.err().unwrap_or(0xff20242c); (w * h) as usize])
         };
         let mut first = None;
-        for r in screens() {
+        for r in crate::screens::all() {
             let (sw, sh) = (r.right - r.left, r.bottom - r.top);
             let px = load(sw, sh);
             surf.canvas().paste(&px, sw, r.left - x, r.top - y);

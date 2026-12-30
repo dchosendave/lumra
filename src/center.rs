@@ -10,6 +10,7 @@ use crate::{
     icons::{Icons, LOADED},
     month,
     notes::{self, Note},
+    screens,
     pace::Pace,
     win::*,
 };
@@ -82,6 +83,8 @@ pub struct Center {
     view: Cell<f32>, // height that fits on the screen
     pos: Cell<(i32, i32)>,
     slide: Cell<f32>, // 0 = beyond the edge of the screen, 1 = in place
+    still: Cell<bool>, // it does not slide, because another screen begins there
+    screen: Cell<RECT>,
     last: Cell<Instant>,
     hover: Cell<Option<Act>>,
     pressed: Cell<Option<Act>>,
@@ -203,6 +206,8 @@ impl Center {
             view: Default::default(),
             pos: Default::default(),
             slide: Default::default(),
+            still: Default::default(),
+            screen: Default::default(),
             last: Cell::new(Instant::now()),
             hover: Default::default(),
             pressed: Default::default(),
@@ -214,12 +219,14 @@ impl Center {
         Ok(m)
     }
 
-    /// Opens below the bar, at the right edge of the screen or beside the dock there.
-    pub fn show(&self, top: i32) -> Result<()> {
+    /// Opens below the bar of this screen, at its right edge or beside the dock there.
+    pub fn show(&self, screen: RECT, top: i32) -> Result<()> {
         let a = app();
         self.hide(); // in case it is still sliding away
         banner::clear();
-        self.pos.set((a.right() - (W * a.scale).ceil() as i32, top - (M * a.scale) as i32));
+        self.still.set(screens::goes_on(&screen, &screens::all()));
+        self.screen.set(screen);
+        self.pos.set((screens::right(&screen) - (W * a.scale).ceil() as i32, top - (M * a.scale) as i32));
         self.open.set(true);
         self.fit()?;
         self.glass.show(true);
@@ -276,6 +283,7 @@ impl Center {
         self.pace.done(); // first, so that no way out of here can forget it
         let t = self.last.replace(Instant::now()).elapsed().as_secs_f32();
         let s = if self.open.get() { self.slide.get() + t / 0.26 } else { self.slide.get() - t / 0.18 };
+        let s = if !self.still.get() { s } else if self.open.get() { 1.0 } else { 0.0 };
         self.slide.set(s.clamp(0.0, 1.0));
         if s <= 0.0 && !self.open.get() {
             return self.hide();
@@ -291,7 +299,7 @@ impl Center {
 
     fn x(&self) -> i32 {
         let a = app();
-        self.pos.get().0 + ((1.0 - ease(self.slide.get())) * (W * a.scale + (a.sw - a.right()) as f32)) as i32
+        self.pos.get().0 + ((1.0 - ease(self.slide.get())) * (W * a.scale + (self.screen.get().right - screens::right(&self.screen.get())) as f32)) as i32
     }
 
     /// Called every two seconds, and when Windows changes its colours.
@@ -353,7 +361,7 @@ impl Center {
             *self.cards.borrow_mut() = cards;
             self.tall.set(tall);
         }
-        let room = (a.sh - self.pos.get().1) as f32 / s;
+        let room = (self.screen.get().bottom - self.pos.get().1) as f32 / s;
         self.view.set(self.tall.get().min(room));
         self.scroll.set(self.scroll.get().clamp(0.0, self.tall.get() - self.view.get()));
         let (w, h) = ((W * s).ceil() as i32, (self.view.get() * s).ceil() as i32);

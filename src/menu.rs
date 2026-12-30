@@ -1,5 +1,5 @@
 //! Pop-up glass menus.
-use crate::{app::{App, app}, gfx::*, glass::Glass, win::*};
+use crate::{app::{App, app}, gfx::*, glass::Glass, screens, win::*};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -56,16 +56,23 @@ pub enum At {
 }
 
 impl At {
-    /// The corner of a menu of this size. It stays on the screen, with `m` pixels between them, and one beside something
+    /// Where it grows from.
+    pub fn spot(self) -> (i32, i32) {
+        match self {
+            At::Below(x, y) | At::Above(x, y) | At::RightOf(x, y) | At::LeftOf(x, y) => (x, y),
+        }
+    }
+
+    /// The corner of a menu of this size. It stays on this screen, with `m` pixels between them, and one beside something
     /// also below the menu bar, which ends at `bar`.
-    pub fn corner(self, (w, h): (i32, i32), (sw, sh): (i32, i32), m: i32, bar: i32) -> (i32, i32) {
+    pub fn corner(self, (w, h): (i32, i32), s: RECT, m: i32, bar: i32) -> (i32, i32) {
         let (x, y) = match self {
             At::Below(x, y) => (x, y),
             At::Above(x, y) => (x - w / 2, y - h),
             At::RightOf(x, y) => (x, (y - h / 2).max(bar + m)),
             At::LeftOf(x, y) => (x - w, (y - h / 2).max(bar + m)),
         };
-        (x.min(sw - w - m).max(m), y.min(sh - h - m).max(0))
+        (x.min(s.right - w - m).max(s.left + m), y.min(s.bottom - h - m).max(s.top))
     }
 }
 
@@ -164,7 +171,7 @@ impl Menu {
         }
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         let m = (6.0 * s) as i32;
-        let (x, y) = at.corner((w, h), (a.sw, a.sh), m, a.bar.get().map_or(0, |b| b.bottom()));
+        let (x, y) = at.corner((w, h), screens::at(at.spot().0, at.spot().1), m, a.bar.get().map_or(0, |b| b.bottom()));
         *self.items.borrow_mut() = items;
         self.hover.set(None);
         self.pos.set((x, y));
@@ -315,7 +322,7 @@ mod tests {
 
     #[test]
     fn menus_grow_from_their_place_and_stay_on_the_screen() {
-        let at = |a: At, h: i32| a.corner((240, h), (1920, 1200), 7, 35);
+        let at = |a: At, h: i32| a.corner((240, h), RECT { left: 0, top: 0, right: 1920, bottom: 1200 }, 7, 35);
         assert_eq!((at(At::Below(100, 39), 300), at(At::Below(1800, 39), 300)), ((100, 39), (1673, 39)));
         assert_eq!((at(At::Above(960, 1090), 300), at(At::Above(20, 1090), 300)), ((840, 790), (7, 790)));
         assert_eq!((at(At::RightOf(100, 600), 300), at(At::LeftOf(1820, 600), 300)), ((100, 450), (1580, 450)));
@@ -326,5 +333,8 @@ mod tests {
             }
         }
         assert_eq!(at(At::RightOf(100, 600), 1190).1, 3, "one that is too long for that ends on the screen");
+        let left = RECT { left: -1920, top: 100, right: 0, bottom: 1180 };
+        let at = |x, y| At::Below(x, y).corner((240, 300), left, 7, 35);
+        assert_eq!((at(-1920, 139), at(-30, 139), at(-900, 1100)), ((-1913, 139), (-247, 139), (-900, 873)), "on a second screen");
     }
 }

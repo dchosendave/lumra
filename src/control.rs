@@ -8,7 +8,7 @@ use crate::{
     nets::{Around, List, Near, Spot},
     radio::{self, Job, Kind, Radios},
     signs::{Sign, sign},
-    sys,
+    screens, sys,
     win::*,
 };
 use std::{
@@ -137,9 +137,9 @@ fn value(x: f32, tile: &D2D_RECT_F) -> u32 {
 }
 
 /// The left end of the panel when its right end is here, or as near to it as the edge of the screen and a dock there allow.
-fn left(right: i32) -> i32 {
+fn left(right: i32, top: i32) -> i32 {
     let a = app();
-    right.min(a.right() - (6.0 * a.scale) as i32) - (W * a.scale).ceil() as i32
+    right.min(screens::right(&screens::at(right - 1, top)) - (6.0 * a.scale) as i32) - (W * a.scale).ceil() as i32
 }
 
 impl Control {
@@ -205,7 +205,7 @@ impl Control {
         self.focus.set(None);
         self.list.set(false);
         self.read();
-        self.pos.set((left(right), top));
+        self.pos.set((left(right, top), top));
         self.fit()?;
         self.open.set(true);
         self.glass.show(true);
@@ -428,7 +428,7 @@ impl Control {
                 crate::dock::toggle_hiding();
                 self.read();
                 let (x, y) = self.pos.get();
-                self.pos.set((left(x + (W * app().scale).ceil() as i32), y)); // makes way for a dock that comes out there
+                self.pos.set((left(x + (W * app().scale).ceil() as i32, y), y)); // makes way for a dock that comes out there
                 let _ = self.fit();
                 return;
             }

@@ -1,6 +1,5 @@
 //! Is a full-screen app in front? Windows tells the menu bar, but it also counts a frame that covers the screen and lets
 //! the mouse through, like the one Snipping Tool lays over everything while it records. Such a frame hides nothing.
-use crate::app::app;
 use std::cell::Cell;
 use windows::{
     Win32::{
@@ -40,7 +39,7 @@ fn real(front_to_back: &[Seen]) -> bool {
     !frame
 }
 
-fn look(h: HWND) -> Option<Seen> {
+fn look(h: HWND, s: &RECT) -> Option<Seen> {
     unsafe {
         let (mut hidden, mut r) = (0u32, RECT::default());
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4);
@@ -48,7 +47,7 @@ fn look(h: HWND) -> Option<Seen> {
             return None;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
-        let fills = r.left <= 0 && r.top <= 0 && r.right >= app().sw && r.bottom >= app().sh && !desktop(h);
+        let fills = r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom && !desktop(h);
         if !fills && GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
             return None; // a dialog or tooltip says nothing about the window it belongs to
         }
@@ -66,7 +65,7 @@ fn desktop(h: HWND) -> bool {
 
 fn windows() -> Vec<Seen> {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
-        if let Some(s) = look(h) {
+        if let Some(s) = look(h, &crate::screens::main()) {
             unsafe { (*(l.0 as *mut Vec<Seen>)).push(s) };
         }
         true.into()
@@ -74,6 +73,24 @@ fn windows() -> Vec<Seen> {
     let mut v: Vec<Seen> = vec![];
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize)) };
     v
+}
+
+/// Something fills this screen, which is not the main one. Windows tells about the screens, but not about which of them.
+pub fn covers(s: &RECT) -> bool {
+    struct Look(RECT, Option<bool>);
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        let l = unsafe { &mut *(l.0 as *mut Look) };
+        let (s, mut r) = (l.0, RECT::default());
+        // A maximised window reaches a few pixels into the next screen.
+        let there = unsafe { GetWindowRect(h, &mut r) }.is_ok() && r.right.min(s.right) - r.left.max(s.left) > 20 && r.bottom.min(s.bottom) - r.top.max(s.top) > 20;
+        if there && let Some(w) = look(h, &s) && !w.through && !w.ours && (w.fills || !w.above) {
+            l.1 = Some(w.fills);
+        }
+        l.1.is_none().into()
+    }
+    let mut l = Look(*s, None);
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut l as *mut _ as isize)) };
+    l.1 == Some(true)
 }
 
 /// True while a game has the display for itself ("exclusive" full screen), so that no other window can be seen.

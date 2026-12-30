@@ -42,6 +42,7 @@ pub struct App {
     pub power_drops: Cell<u32>, // times the charger cut out since start
     pub menu: OnceCell<Rc<Menu>>,
     pub bar: OnceCell<Rc<Bar>>,
+    pub bars: RefCell<Vec<Rc<Bar>>>, // those of the other screens
     pub dock: OnceCell<Rc<Dock>>,
     pub search: OnceCell<Rc<Search>>,
     pub control: OnceCell<Rc<Control>>, // made when it is first opened
