@@ -101,7 +101,10 @@ impl Catalog {
     fn of_exe(&self, exe: &str) -> Option<&Entry> {
         let exe = exe.to_lowercase();
         let explorer = exe.ends_with("\\windows\\explorer.exe").then(|| self.by_id(EXPLORER)).flatten();
-        explorer.or_else(|| self.by_exe.get(&exe).map(|&i| &self.list[i]))
+        explorer.or_else(|| self.by_exe.get(&exe).map(|&i| &self.list[i])).or_else(|| {
+            let i = self.by_exe.iter().filter(|(app, _)| helps(&exe, app)).max_by_key(|(app, _)| app.len())?.1;
+            Some(&self.list[*i])
+        })
     }
 
     pub fn by_id(&self, id: &str) -> Option<&Entry> {
@@ -124,6 +127,15 @@ impl Catalog {
         let stem = std::path::Path::new(&exe).file_stem()?.to_string_lossy().to_string();
         Some(Entry { name: stem, id: exe.clone(), target: exe.to_lowercase() })
     }
+}
+
+/// Whether this program shows the windows of that app, as steamwebhelper.exe does for Steam: it lies in the folder of the app
+/// or below, and is called after it and a helper. The folder alone says too little, since games lie in the one of Steam.
+/// Both paths are in lower case.
+fn helps(exe: &str, app: &str) -> bool {
+    let (Some((dir, app)), Some((_, file))) = (app.rsplit_once('\\'), exe.rsplit_once('\\')) else { return false };
+    let inside = exe.strip_prefix(dir).is_some_and(|r| r.starts_with('\\'));
+    inside && file.strip_prefix(app.trim_end_matches(".exe")).is_some_and(|r| r.contains("helper"))
 }
 
 /// The path of this program, in lower case.
@@ -368,6 +380,19 @@ mod tests {
         assert_eq!(of("C:\\Windows\\System32\\cmd.exe"), Some("cmd"));
         assert_eq!(of("C:\\a\\Update.exe"), Some("only"), "better than the name of the file");
         assert_eq!(of("C:\\b.exe"), None);
+    }
+
+    #[test]
+    fn a_helper_belongs_to_its_app_and_a_game_does_not() {
+        let mut c = Catalog::default();
+        c.add(Entry { name: "Steam".into(), id: "steam".into(), target: "c:\\program files (x86)\\steam\\steam.exe".into() });
+        c.index();
+        let of = |exe: &str| c.of_exe(&format!("C:\\Program Files (x86)\\{exe}")).map(|e| e.id.as_str());
+        assert_eq!(of("Steam\\Steam.exe"), Some("steam"));
+        assert_eq!(of("Steam\\bin\\cef\\cef.win64\\steamwebhelper.exe"), Some("steam"));
+        assert_eq!(of("Steam\\steamapps\\common\\Overcooked\\Overcooked.exe"), None);
+        assert_eq!(of("Steam\\steamapps\\common\\Game\\helper.exe"), None);
+        assert_eq!(of("Steam Tools\\steamhelper.exe"), None, "another folder that begins the same");
     }
 
     #[test]
