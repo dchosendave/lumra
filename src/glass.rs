@@ -177,6 +177,15 @@ impl Glass {
         }
     }
 
+    /// Lets clicks go to whatever lies below, also when that belongs to another program. For glass whose window is much larger
+    /// than what one sees of it: without this it takes every click there. HTTRANSPARENT only reaches windows of our own thread.
+    pub fn let_through(&self) -> Result<()> {
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize);
+            SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA)
+        }
+    }
+
     /// Makes sure there are this many panes, and shows only those.
     fn need(&self, n: usize) -> Result<()> {
         let mut p = self.panes.borrow_mut();
@@ -241,5 +250,29 @@ impl Glass {
         unsafe {
             let _ = ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small piece shows for a moment in the corner of the screen. The mouse is not used.
+    #[test]
+    fn clicks_go_through_when_they_should() {
+        std::thread::spawn(|| {
+            let c = Compose::new().unwrap();
+            let g = Glass::new(&c).unwrap();
+            g.place(40, 40, 20, 20, 4.0).unwrap();
+            g.show(true);
+            let h = g.hwnd.0 as isize;
+            // Asked from another thread, as another program would see it.
+            let taken = || std::thread::spawn(move || unsafe { WindowFromPoint(POINT { x: 50, y: 50 }) }.0 as isize == h).join().unwrap();
+            assert!(taken());
+            g.let_through().unwrap();
+            assert!(!taken());
+        })
+        .join()
+        .unwrap();
     }
 }

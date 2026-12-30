@@ -525,6 +525,7 @@ impl Dock {
             behind: Default::default(),
             stack: Default::default(),
         });
+        d.glass.let_through()?; // its window is as long as the screen and as deep as the largest icon
         attach(hwnd, d.clone());
         let _ = explorer::accept(hwnd, Rc::new(Landing(d.clone())));
         let _ = explorer::accept(d.edge.hwnd, Rc::new(Wake(d.clone())));
