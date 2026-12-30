@@ -146,7 +146,18 @@ pub fn menu(p: PathBuf) -> Vec<Entry> {
     v
 }
 
-fn browse(p: &Path) {
+/// Whether folders open in our Files instead of File Explorer, wherever the desktop opens one.
+pub fn standard() -> bool {
+    crate::app::ready() && crate::app::app().cfg().b("files.standard", false)
+}
+
+/// Shows a file in its folder.
+pub fn reveal(p: &Path) {
+    if standard() { browse(p) } else { deeds::reveal(p) }
+}
+
+/// Opens a folder in Files, or chooses a file in its folder.
+pub fn browse(p: &Path) {
     if deeds::only_told(&format!("Files {p:?}")) {
         return;
     }

@@ -211,6 +211,9 @@ pub fn open(what: &str) {
     if let Some(o) = own::by_id(what) {
         return o.open(0);
     }
+    if crate::stack::standard() && what.contains('\\') && std::path::Path::new(what).is_dir() {
+        return crate::stack::browse(what.as_ref());
+    }
     let path = if what.contains('!') || (!what.contains(':') && !what.contains('\\')) || what.starts_with('{') {
         format!("shell:AppsFolder\\{what}")
     } else {

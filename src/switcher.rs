@@ -5,12 +5,13 @@
 //! registered). So a low-level keyboard hook takes the Tab key away while Alt or a Windows key is down. That hook does as
 //! little as possible:
 //! - It only looks at Alt, Tab and the Windows keys, and while switching also at Shift, Escape, Left, Right, Q and H. While
-//!   a Windows key is down it notes that another key came, not which one. All other keys are passed on untouched. No key is
-//!   ever stored, logged or sent anywhere, only the time of the last call is kept.
+//!   a Windows key is down it notes that another key came, not which one, and takes the E of Windows+E when that is to open
+//!   Files. All other keys are passed on untouched. No key is ever stored, logged or sent anywhere, only the time of the last call
+//!   is kept.
 //! - It has a thread of its own that does nothing else, so our drawing can never slow down typing.
-//! - Alt and the Windows keys are always passed on, so they cannot get stuck, and Windows+L, Windows+E and all others work
+//! - Alt and the Windows keys are always passed on, so they cannot get stuck, and Windows+L, Windows+D and all others work
 //!   as ever. See `MASK` for the menu that would open without it.
-//! - When none of the three is wanted, and in front of a full-screen app unless `fullscreen = true`, there is no hook at
+//! - When none of them is wanted, and in front of a full-screen app unless `fullscreen = true`, there is no hook at
 //!   all and Windows does everything itself again.
 //!
 //! Windows does not show keys to the hook while a program that runs as administrator is in front.
@@ -59,10 +60,11 @@ const PATIENCE: u32 = 120; // a quick tap switches without showing the strip
 const MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
 static HEARD: AtomicU32 = AtomicU32::new(0); // when the hook was called last
-static WANT: AtomicU8 = AtomicU8::new(0); // which keys are ours: TAB, START and VIEW
+static WANT: AtomicU8 = AtomicU8::new(0); // which keys are ours: TAB, START, VIEW and FILES
 const TAB: u8 = 1; // Alt+Tab
 const START: u8 = 2; // a Windows key on its own
 const VIEW: u8 = 4; // Windows+Tab
+const FILES: u8 = 8; // Windows+E
 static ON: AtomicBool = AtomicBool::new(false); // switching. Set by the hook, ended early by the main thread (a mouse click)
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -77,10 +79,11 @@ enum Act {
     Hide,
     Start,
     View,
+    Files,
 }
 
-const ACTS: [Act; 10] = [Act::Next, Act::Back, Act::Right, Act::Left, Act::Go, Act::Cancel, Act::Quit, Act::Hide, Act::Start, Act::View];
-const OURS: [VIRTUAL_KEY; 6] = [VK_TAB, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_Q, VK_H];
+const ACTS: [Act; 11] = [Act::Next, Act::Back, Act::Right, Act::Left, Act::Go, Act::Cancel, Act::Quit, Act::Hide, Act::Start, Act::View, Act::Files];
+const OURS: [VIRTUAL_KEY; 7] = [VK_TAB, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_Q, VK_H, VK_E];
 
 fn is_alt(k: VIRTUAL_KEY) -> bool {
     matches!(k, VK_MENU | VK_LMENU | VK_RMENU)
@@ -119,7 +122,7 @@ struct Keys {
     held: u8,  // our keys that are down and were hidden: their release has to be hidden too
     win: bool,    // a Windows key went down before our eyes and is still down
     used: bool,   // another key came since, so it was not pressed on its own
-    viewed: bool, // that was our Tab, which Windows has not seen
+    viewed: bool, // that was our Tab or E, which Windows has not seen
 }
 
 impl Keys {
@@ -183,6 +186,7 @@ impl Keys {
         r.act = match k {
             VK_TAB if self.alt && want & TAB != 0 && (self.on || !m.ctrl && !m.win) => Some(if m.shift { Act::Back } else { Act::Next }),
             VK_TAB if self.win && want & VIEW != 0 && !m.alt && !m.ctrl && !ours => Some(Act::View),
+            VK_E if self.win && want & FILES != 0 && !m.alt && !m.ctrl && !m.shift && !ours => Some(Act::Files),
             VK_LEFT if self.on => Some(Act::Left),
             VK_RIGHT if self.on => Some(Act::Right),
             VK_ESCAPE if self.on && !ours => Some(Act::Cancel),
@@ -201,7 +205,7 @@ impl Keys {
                 r.mask = m.shift && !ours; // Alt+Shift on its own changes the keyboard language
             }
             Some(Act::Cancel) => self.on = false,
-            Some(Act::View) => self.viewed = true,
+            Some(Act::View | Act::Files) => self.viewed = true,
             _ => {}
         }
         r
@@ -330,7 +334,7 @@ pub fn apply() {
         let free = !d.covered.get() || c.b("switcher.fullscreen", false);
         let bit = |on: bool, b: u8| if on && free { b } else { 0 };
         let start = c.b("search.enabled", true) && matches!(c.s("search.windows_key", "apps").as_str(), "apps" | "search");
-        let all = bit(c.b("switcher.enabled", true), TAB) | bit(start, START) | bit(c.b("overview.enabled", true), VIEW);
+        let all = bit(c.b("switcher.enabled", true), TAB) | bit(start, START) | bit(c.b("overview.enabled", true), VIEW) | bit(crate::stack::standard(), FILES);
         WANT.store(all, Relaxed);
         if all & TAB == 0 {
             end(d);
@@ -400,6 +404,10 @@ pub fn key(w: WPARAM, l: LPARAM) {
     match act {
         Act::Start => return crate::windows_key(),
         Act::View => return crate::overview::toggle(),
+        Act::Files => {
+            nudge(); // or Windows would not let it in front
+            return crate::own::FILES.open(0);
+        }
         _ => {}
     }
     let Some(s) = DESK.with(|d| {
@@ -436,7 +444,7 @@ pub fn key(w: WPARAM, l: LPARAM) {
         Act::Hide => s.each(|h| {
             let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) };
         }),
-        Act::Start | Act::View => {}
+        Act::Start | Act::View | Act::Files => {}
     }
 }
 
@@ -966,6 +974,27 @@ mod tests {
         p.tap(VK_ESCAPE).release(ALT);
         assert_eq!(p.acts(), [Cancel]);
         assert_eq!(p.below(), [(MASK, true), (MASK, false), (ALT, false)]);
+        p.rest();
+    }
+
+    #[test]
+    fn windows_e_opens_files_only_when_wanted() {
+        let mut p = Pc::default();
+        let e = |p: &mut Pc| {
+            p.press(VK_LWIN).press(VK_E).press(VK_E).release(VK_E).release(VK_LWIN);
+            (p.acts(), p.below().iter().filter(|(k, _)| *k == VK_E).count())
+        };
+        assert_eq!(e(&mut p), (vec![], 3), "Windows gets it");
+        p.want |= FILES;
+        assert_eq!(e(&mut p), (vec![Files], 0));
+        p.press(VK_LWIN).tap(VK_E).release(VK_LWIN);
+        assert_eq!((p.acts(), p.below()), (vec![Files], vec![(VK_LWIN, true), (MASK, true), (MASK, false), (VK_LWIN, false)])); // no Start menu
+        for k in [VK_LCONTROL, VK_LSHIFT, ALT] {
+            p.press(k).press(VK_LWIN).tap(VK_E).release(VK_LWIN).release(k);
+            assert!(p.acts().is_empty() && p.below().contains(&(VK_E, true)));
+        }
+        p.tap(VK_E).press(ALT).tap(VK_TAB).tap(VK_E).release(ALT);
+        assert_eq!((p.acts(), p.below().iter().filter(|(k, _)| *k == VK_E).count()), (vec![Next, Go], 4), "an ordinary letter");
         p.rest();
     }
 

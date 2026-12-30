@@ -61,6 +61,9 @@ games = ""              # more games, such as "chess.exe / go.exe". Yes to that 
 not_games = ""          # and these are none. No adds one
 slow = ""               # programs that run slower meanwhile, such as "msedge.exe / discord.exe". They stay open
 
+[files]
+standard = false        # true = Windows+E, search, the Dock and the Go menu open folders in Files. File Explorer stays for all other programs
+
 [overview]
 enabled = true          # Windows+Tab shows all open windows at once. false gives Windows' own view back
 

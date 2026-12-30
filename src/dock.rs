@@ -1357,7 +1357,7 @@ impl Dock {
             }).check(on));
             if t.entry.target.contains(":\\") {
                 let f = t.entry.target.clone();
-                v.push(Item::new("Show in File Explorer", move || apps::run("explorer.exe", &format!("/select,\"{f}\""))));
+                v.push(Item::new(if stack::standard() { "Show in Files" } else { "Show in File Explorer" }, move || stack::reveal(f.as_ref())));
             }
             if !t.wins.is_empty() {
                 let w = t.wins.clone();

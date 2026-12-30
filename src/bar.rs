@@ -481,8 +481,17 @@ fn app_items(name: &str) -> Vec<Item> {
 
 fn go_items() -> Vec<Item> {
     let mut v = vec![];
-    for (n, p) in [("Home", "shell:Profile"), ("Desktop", "shell:Desktop"), ("Documents", "shell:Personal"), ("Downloads", "shell:Downloads"), ("Pictures", "shell:My Pictures")] {
-        v.push(Item::new(n, move || apps::open(p)));
+    for (n, p, id) in [
+        ("Home", "shell:Profile", FOLDERID_Profile),
+        ("Desktop", "shell:Desktop", FOLDERID_Desktop),
+        ("Documents", "shell:Personal", FOLDERID_Documents),
+        ("Downloads", "shell:Downloads", FOLDERID_Downloads),
+        ("Pictures", "shell:My Pictures", FOLDERID_Pictures),
+    ] {
+        v.push(Item::new(n, move || match crate::files::known(&id).filter(|_| crate::stack::standard()) {
+            Some(dir) => crate::stack::browse(&dir),
+            None => apps::open(p),
+        }));
     }
     v.push(Item::line());
     v.push(Item::new("Applications", || apps::open("shell:AppsFolder")));
