@@ -30,6 +30,11 @@ impl Drop for Pace {
 
 impl Pace {
     pub fn new(to: HWND, msg: u32) -> Self {
+        Self::calm(to, msg, Duration::ZERO)
+    }
+
+    /// Lets refreshes go by for at least this long after each tick, for small things that need no more pictures.
+    pub fn calm(to: HWND, msg: u32, rest: Duration) -> Self {
         let state = Arc::new(State::default());
         let (s, to) = (state.clone(), to.0 as isize);
         let run = move || {
@@ -37,6 +42,9 @@ impl Pace {
                 if !s.on.load(SeqCst) {
                     thread::park();
                     continue;
+                }
+                if !rest.is_zero() {
+                    thread::sleep(rest);
                 }
                 let t = Instant::now();
                 let ok = unsafe { DwmFlush() }.is_ok(); // returns when Windows has just shown a picture

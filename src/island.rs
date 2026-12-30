@@ -322,7 +322,7 @@ impl Island {
             timer: Default::default(),
             ring: Default::default(),
             loud: Default::default(),
-            beats: Pace::new(hwnd, BEAT),
+            beats: Pace::calm(hwnd, BEAT, Duration::from_millis(12)), // some 60 a second: the bars move less than a pixel each time
             told: Default::default(),
             started: now,
         });
