@@ -345,10 +345,18 @@ impl Watch {
             return None;
         }
         let what = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
-        let (seen, stop) = unsafe { (FindFirstChangeNotificationW(&HSTRING::from(p), false, what).ok()?, CreateEventW(None, false, false, None).ok()?) };
-        let (to, seen, end) = (to.0 as isize, seen.0 as isize, stop.0 as isize);
-        std::thread::Builder::new().stack_size(64 * 1024).spawn(move || unsafe {
-            let (seen, end) = (HANDLE(seen as *mut _), HANDLE(end as *mut _));
+        let stop = unsafe { CreateEventW(None, false, false, None).ok()? };
+        let (to, end, p) = (to.0 as isize, stop.0 as isize, HSTRING::from(p));
+        let (ready, begun) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || unsafe {
+            let end = HANDLE(end as *mut _);
+            // Windows gives up what a thread asked for when that thread ends, and that looks like a change. So this one asks,
+            // and not the one that reads the folder once.
+            let Ok(seen) = FindFirstChangeNotificationW(&p, false, what) else {
+                let _ = CloseHandle(end);
+                return;
+            };
+            let _ = ready.send(());
             while WaitForMultipleObjects(&[end, seen], false, INFINITE).0 == WAIT_OBJECT_0.0 + 1 {
                 let _ = PostMessageW(Some(HWND(to as *mut _)), msg, WPARAM(0), LPARAM(0));
                 // A file that grows changes all the time. Windows keeps in mind what happens meanwhile.
@@ -362,7 +370,12 @@ impl Watch {
             }
             let _ = FindCloseChangeNotification(seen);
             let _ = CloseHandle(end);
-        }).ok()?;
+        });
+        if thread.is_err() {
+            let _ = unsafe { CloseHandle(stop) };
+            return None;
+        }
+        begun.recv().ok()?; // nothing comes when Windows refused
         Some(Self(stop.0 as isize))
     }
 }
@@ -827,7 +840,9 @@ pub mod tests {
         unsafe {
             // Only for messages, so nothing is shown.
             let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap();
-            let w = Watch::folder(h, HEARD, &t.0).expect("Windows watches it");
+            // Files asks from a thread that ends right after it has read the folder.
+            let (to, dir) = (h.0 as isize, t.0.clone());
+            let ask = move || std::thread::spawn({ let dir = dir.clone(); move || Watch::folder(HWND(to as *mut _), HEARD, &dir) }).join().unwrap().expect("Windows watches it");
             let waits = |ms: u64| {
                 let (from, mut m) = (Instant::now(), MSG::default());
                 while from.elapsed() < Duration::from_millis(ms) {
@@ -838,7 +853,11 @@ pub mod tests {
                 }
                 None
             };
+            let w = ask();
             while waits(400).is_some() {} // the folder was made a moment ago
+            drop(w);
+            let w = ask();
+            assert!(waits(700).is_none(), "nothing happened, only the thread that asked is gone");
             t.file("new.txt");
             let took = waits(8000);
             println!("heard after {took:?}");
