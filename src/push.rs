@@ -1,21 +1,18 @@
 //! The dock moves to another screen when the mouse is pushed against the bottom edge there, as on a Mac. One invisible row of
-//! pixels at that edge notices the mouse. Only while it is there, Windows tells us how far the mouse itself moves: the pointer
-//! has stopped by then. The rest of the time this costs nothing.
+//! pixels at that edge notices the mouse and goes away at once, so that clicks reach the window there. From then on, until the
+//! pointer leaves that edge, Windows tells us how far the mouse itself moves. The rest of the time this costs nothing.
 use crate::{app::app, gfx::*, win::*};
 use std::{cell::Cell, rc::Rc, time::Instant};
 use windows::{
     Win32::{
         Foundation::*,
         UI::{
-            Controls::WM_MOUSELEAVE,
             Input::{KeyboardAndMouse::*, *},
             WindowsAndMessaging::*,
         },
     },
     core::*,
 };
-
-const BACK: usize = 1;
 
 /// A mouse that is thrown to the edge goes on for a moment. Only what comes after that counts.
 const THROW: u32 = 150;
@@ -49,8 +46,7 @@ pub struct Door {
     pub hwnd: HWND,
     pub screen: RECT,
     on: Cell<bool>,    // wanted now
-    aside: Cell<bool>, // out of the way for a click
-    hears: Cell<bool>, // the mouse is there
+    hears: Cell<bool>, // the mouse is there, and the pixels are not
     push: Cell<Push>,
     start: Instant,
 }
@@ -58,7 +54,7 @@ pub struct Door {
 impl Door {
     pub fn new(screen: RECT) -> Result<Rc<Self>> {
         let hwnd = create(w!("lumra door"), false)?;
-        let d = Rc::new(Self { hwnd, screen, on: Default::default(), aside: Default::default(), hears: Default::default(), push: Default::default(), start: Instant::now() });
+        let d = Rc::new(Self { hwnd, screen, on: Default::default(), hears: Default::default(), push: Default::default(), start: Instant::now() });
         attach(hwnd, d.clone());
         let s = Surface::new(&app().gfx, hwnd, screen.right - screen.left, 1)?;
         s.canvas().fill(0, 0, s.w, s.h, 0x0100_0000); // Windows only sends the mouse to pixels that are not fully clear
@@ -68,26 +64,33 @@ impl Door {
 
     pub fn show(&self, on: bool) {
         if self.on.replace(on) != on {
+            self.hear(false);
             self.appear();
         }
     }
 
     fn appear(&self) {
-        let on = self.on.get() && !self.aside.get();
-        if !on {
-            self.hear(false);
-        }
-        let _ = unsafe { ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+        let _ = unsafe { ShowWindow(self.hwnd, if self.on.get() && !self.hears.get() { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
     }
 
-    /// Asks Windows for the moves of the mouse itself, or no longer.
+    /// Asks Windows for the moves of the mouse itself in place of the pixels, or no longer.
     pub fn hear(&self, on: bool) {
         if self.hears.replace(on) == on {
             return;
         }
         self.push.set(Default::default());
         let (flags, to) = if on { (RIDEV_INPUTSINK, self.hwnd) } else { (RIDEV_REMOVE, HWND::default()) };
-        let _ = unsafe { RegisterRawInputDevices(&[RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: flags, hwndTarget: to }], size_of::<RAWINPUTDEVICE>() as u32) };
+        let ok = unsafe { RegisterRawInputDevices(&[RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: flags, hwndTarget: to }], size_of::<RAWINPUTDEVICE>() as u32) }.is_ok();
+        if on && !ok {
+            self.hears.set(false); // the pixels stay
+        }
+        self.appear();
+    }
+
+    /// The pointer is on the last row of this screen.
+    fn there(&self) -> bool {
+        let (mut p, s) = (POINT::default(), self.screen);
+        unsafe { GetCursorPos(&mut p) }.is_ok() && p.y == s.bottom - 1 && p.x >= s.left && p.x < s.right
     }
 
     fn moved(&self, l: LPARAM) {
@@ -95,6 +98,9 @@ impl Door {
         let got = unsafe { GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(&mut r as *mut _ as *mut _), &mut n, size_of::<RAWINPUTHEADER>() as u32) };
         if got == u32::MAX || r.header.dwType != RIM_TYPEMOUSE.0 || !self.hears.get() {
             return;
+        }
+        if !self.there() {
+            return self.hear(false);
         }
         let m = unsafe { r.data.mouse };
         if m.usFlags.0 & 1 != 0 || pressed() {
@@ -110,17 +116,6 @@ impl Door {
             }
         }
     }
-
-    /// A click on the last row of pixels belongs to the window there.
-    fn pass(&self, flags: MOUSE_EVENT_FLAGS, data: i32) {
-        self.aside.set(true);
-        self.appear();
-        let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, mouseData: data as u32, ..Default::default() } } };
-        unsafe {
-            SendInput(&[i], size_of::<INPUT>() as i32);
-            SetTimer(Some(self.hwnd), BACK, 200, None);
-        }
-    }
 }
 
 fn pressed() -> bool {
@@ -128,38 +123,21 @@ fn pressed() -> bool {
 }
 
 impl Win for Door {
-    fn msg(&self, h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-        // Windows tells which button it means, and wants to hear which one was pressed.
-        let turned = || unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    fn msg(&self, _: HWND, m: u32, _: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match m {
             WM_MOUSEMOVE => {
-                if !self.hears.get() {
+                if self.there() {
                     self.hear(true);
-                    let _ = unsafe { TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }) };
                 }
+                Some(LRESULT(0))
             }
-            WM_MOUSELEAVE => self.hear(false),
             WM_INPUT => {
                 self.moved(l);
-                return None; // Windows wants to clean up after it
+                None // Windows wants to clean up after it
             }
-            WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => self.pass(if turned() { MOUSEEVENTF_RIGHTDOWN } else { MOUSEEVENTF_LEFTDOWN }, 0),
-            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => self.pass(if turned() { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_RIGHTDOWN }, 0),
-            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => self.pass(MOUSEEVENTF_MIDDLEDOWN, 0),
-            WM_MOUSEWHEEL => self.pass(MOUSEEVENTF_WHEEL, (w.0 >> 16) as i16 as i32),
-            WM_TIMER if w.0 == BACK => {
-                let mut p = POINT::default();
-                let there = unsafe { GetCursorPos(&mut p) }.is_ok() && p.y == self.screen.bottom - 1 && p.x >= self.screen.left && p.x < self.screen.right;
-                if !there && !pressed() {
-                    let _ = unsafe { KillTimer(Some(h), BACK) };
-                    self.aside.set(false);
-                    self.appear();
-                }
-            }
-            _ => return None,
+            WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+            _ => None,
         }
-        Some(LRESULT(0))
     }
 }
 
