@@ -190,6 +190,17 @@ impl Drop for Open {
     }
 }
 
+/// Where the program of a process is.
+pub fn path_of_pid(pid: u32) -> Option<String> {
+    Open::new(pid, Default::default()).ok()?.path()
+}
+
+/// What a program calls itself, or the name of its file. Reads the file.
+pub fn name_of(path: &str) -> String {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    description(path).unwrap_or_else(|| file.strip_suffix(".exe").unwrap_or(file).into())
+}
+
 /// Slow the first time (it reads the file), so call it from a thread of its own.
 pub fn about(file: &str, pids: &[u32]) -> About {
     let path = pids.iter().find_map(|p| Open::new(*p, Default::default()).ok()?.path()).unwrap_or_default();

@@ -116,6 +116,35 @@ pub fn folder(arg: &str) -> String {
     if p.ends_with(':') { format!("{p}\\") } else { p.into() }
 }
 
+/// Whether the folder was opened inside a window of File Explorer. That one asks Windows like everybody else, so it is told
+/// to go there itself, and stays as useful as it was.
+pub fn stays(dir: &Path) -> bool {
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut b = [0u16; 32];
+        let n = GetClassNameW(h, &mut b) as usize;
+        dir.is_dir() && String::from_utf16_lossy(&b[..n]) == "CabinetWClass" && go(h, dir).is_ok()
+    }
+}
+
+unsafe fn go(h: HWND, dir: &Path) -> Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        let tab = FindWindowExW(Some(h), None, w!("ShellTabWindowClass"), None).unwrap_or(h); // the first one is in front
+        for i in 0..all.Count()? {
+            let Ok(w) = all.Item(&VARIANT::from(i)) else { continue };
+            let Ok(s) = w.cast::<IServiceProvider>() else { continue };
+            let Ok(b) = s.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) else { continue };
+            if b.GetWindow().is_ok_and(|w| w == tab || w == h) {
+                let none = VARIANT::default();
+                return w.cast::<IWebBrowser2>()?.Navigate2(&VARIANT::from(BSTR::from(dir.to_string_lossy().as_ref())), Some(&none), Some(&none), Some(&none), Some(&none));
+            }
+        }
+        Err(E_FAIL.into())
+    }
+}
+
 /// Our window on Windows' list of windows with folders, until this is dropped.
 pub struct Listed {
     all: IShellWindows,

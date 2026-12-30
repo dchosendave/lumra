@@ -39,6 +39,7 @@ mod curtain;
 mod lock;
 mod media;
 mod menu;
+mod mixer;
 mod month;
 mod nets;
 mod notes;
@@ -679,7 +680,14 @@ fn main() -> Result<()> {
             Some("activity") => return activity::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
             Some("preview") => return preview::run(args.get(1).map(String::as_str)),
             Some("files") => return browse::run(args.get(1).map(Into::into), false),
-            Some("folder") => return browse::run(args.get(1).map(|a| everywhere::folder(a).into()), true), // Windows asks for it, see everywhere.rs
+            // Windows asks for it, see everywhere.rs
+            Some("folder") => {
+                let what = args.get(1).map(|a| std::path::PathBuf::from(everywhere::folder(a)));
+                if what.as_deref().is_some_and(everywhere::stays) {
+                    return Ok(());
+                }
+                return browse::run(what, true);
+            }
             Some("settings") => return settings::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
             Some("/s" | "/S") => return curtain::run(), // Windows starts a screen saver like this
             _ => {}

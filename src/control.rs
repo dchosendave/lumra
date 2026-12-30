@@ -1,10 +1,13 @@
 //! Control Center as in macOS 27: every control is a piece of glass of its own. Wi-Fi, Bluetooth, dark mode, hiding the
-//! dock, settings, brightness, sound and how clear the glass is. The Wi-Fi list takes the place of all of them.
+//! dock, settings, brightness, sound and how clear the glass is. The Wi-Fi list and the volume of each app take the place of
+//! all of them.
 use crate::{
     app::app,
-    apps,
+    apps::{self, Pixels},
     gfx::*,
     glass::{Compose, Glass},
+    icons,
+    mixer::{self, KNOB, Mixer},
     nets::{Around, List, Near, Spot},
     radio::{self, Job, Kind, Radios},
     signs::{Sign, sign},
@@ -13,6 +16,7 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -37,16 +41,19 @@ enum Part {
     Settings,
     Display,
     Sound,
+    Apps, // the upper half of the sound tile opens the volume of each app
     Clear,
     More,
     /// In the Wi-Fi list.
     Wlan(Spot),
+    /// In the list of apps with sound.
+    Mix(mixer::Spot),
 }
 use Part::*;
 
 impl Part {
     fn slides(self) -> bool {
-        matches!(self, Display | Sound | Clear)
+        matches!(self, Display | Sound | Clear | Mix(mixer::Spot::App(_)))
     }
 }
 
@@ -78,6 +85,8 @@ pub struct Control {
     joining: RefCell<Option<(String, Instant)>>,
     failed: RefCell<Option<String>>,
     aim: RefCell<String>, // the network under the mouse when the button went down
+    mix: RefCell<Option<Mixer>>, // the volume of each app is there instead
+    icons: RefCell<HashMap<String, Option<Pixels>>>, // of these apps. None until one has arrived
     pub open: Cell<bool>,
 }
 
@@ -89,7 +98,7 @@ const W: f32 = 2.0 * TWO + GAP;
 const BUTTON: f32 = 58.0; // the part of a pill that switches, the rest opens more
 const LAST: f32 = 28.0;
 const TRACK: f32 = 38.0; // from the edge of a tile to its slider
-const KNOB: f32 = 22.0;
+const SLIDER: f32 = 36.0; // the lower part of a tile, where its slider can be held
 /// Windows does not say that joining failed. After this time without the network it did.
 const JOINING: Duration = Duration::from_secs(20);
 
@@ -108,6 +117,9 @@ fn layout(screen: bool, sound: bool, glass: bool) -> (Vec<(Part, D2D_RECT_F)>, f
     y += ONE + GAP;
     for p in [(Display, screen), (Sound, sound), (Clear, glass)].into_iter().filter(|p| p.1) {
         v.push((p.0, rect(0.0, y, W, y + ONE)));
+        if p.0 == Sound {
+            v.push((Apps, rect(0.0, y, W, y + ONE - SLIDER)));
+        }
         y += ONE + GAP;
     }
     v.push((More, rect(W / 2.0 - 95.0, y, W / 2.0 + 95.0, y + LAST)));
@@ -118,7 +130,7 @@ fn layout(screen: bool, sound: bool, glass: bool) -> (Vec<(Part, D2D_RECT_F)>, f
 fn pieces(v: &[(Part, D2D_RECT_F)]) -> Vec<(Part, D2D_RECT_F)> {
     let joined = |p| v.iter().find(|i| i.0 == p).map(|i| i.1.right);
     v.iter()
-        .filter(|i| !matches!(i.0, WifiMore | BluetoothMore))
+        .filter(|i| !matches!(i.0, WifiMore | BluetoothMore | Apps))
         .map(|(p, r)| {
             let right = match p {
                 Wifi => joined(WifiMore),
@@ -130,9 +142,14 @@ fn pieces(v: &[(Part, D2D_RECT_F)]) -> Vec<(Part, D2D_RECT_F)> {
         .collect()
 }
 
+/// The ends of the slider in a tile.
+fn track(p: Part, tile: &D2D_RECT_F) -> (f32, f32) {
+    if let Mix(_) = p { mixer::track(tile) } else { (tile.left + TRACK, tile.right - TRACK) }
+}
+
 /// The value (0 to 100) for a mouse position on a slider.
-fn value(x: f32, tile: &D2D_RECT_F) -> u32 {
-    let (l, r) = (tile.left + TRACK + KNOB / 2.0, tile.right - TRACK - KNOB / 2.0);
+fn value(x: f32, (l, r): (f32, f32)) -> u32 {
+    let (l, r) = (l + KNOB / 2.0, r - KNOB / 2.0);
     ((x - l) / (r - l) * 100.0).round().clamp(0.0, 100.0) as u32
 }
 
@@ -161,6 +178,8 @@ impl Control {
             joining: Default::default(),
             failed: Default::default(),
             aim: Default::default(),
+            mix: Default::default(),
+            icons: Default::default(),
             open: Default::default(),
         });
         attach(m.hwnd, m.clone());
@@ -194,6 +213,10 @@ impl Control {
             let (v, h) = self.with_list(|l| l.layout(W));
             return (v.into_iter().map(|(p, r)| (Wlan(p), r)).collect(), h);
         }
+        if let Some(m) = self.mix.borrow().as_ref() {
+            let (v, h) = m.view().layout(W);
+            return (v.into_iter().map(|(p, r)| (Mix(p), r)).collect(), h);
+        }
         let s = self.shown.borrow();
         layout(s.screen.is_some(), s.sound.is_some(), s.glass.is_some())
     }
@@ -204,6 +227,7 @@ impl Control {
         self.pressed.set(None);
         self.focus.set(None);
         self.list.set(false);
+        *self.mix.borrow_mut() = None;
         self.read();
         self.pos.set((left(right, top), top));
         self.fit()?;
@@ -237,6 +261,8 @@ impl Control {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
             *self.surf.borrow_mut() = None; // free the pixels while it is closed
+            *self.mix.borrow_mut() = None;
+            *self.icons.borrow_mut() = Default::default();
             unsafe {
                 let _ = PostMessageW(Some(app().main), crate::REFRESH, WPARAM(0), LPARAM(0)); // the bar unmarks its icon
             }
@@ -256,6 +282,13 @@ impl Control {
     pub fn refresh(&self) {
         if !self.open.get() || self.pressed.get().is_some_and(Part::slides) {
             return;
+        }
+        if self.mix.borrow().is_some() {
+            let high = self.layout().1;
+            if self.mix.borrow_mut().as_mut().is_some_and(Mixer::look) {
+                self.want_icons();
+                let _ = if self.layout().1 != high { self.fit() } else { self.render() };
+            }
         }
         let old = self.shown.borrow().clone();
         self.read();
@@ -288,6 +321,25 @@ impl Control {
         self.asked.set(self.asked.get() + 1);
         self.waiting.set(true);
         radio::ask(app().main, self.asked.get(), job);
+    }
+
+    /// Opens the volume of each app in the place of everything else, or goes back.
+    fn turn_mix(&self, on: bool) {
+        *self.mix.borrow_mut() = on.then(Mixer::new);
+        self.want_icons();
+        self.hover.set(None);
+        self.focus.set(None);
+        let _ = self.fit();
+    }
+
+    fn want_icons(&self) {
+        let mut icons = self.icons.borrow_mut();
+        for a in self.mix.borrow().iter().flat_map(|m| &m.apps).filter(|a| !a.path.is_empty()) {
+            icons.entry(a.path.clone()).or_insert_with(|| {
+                icons::want_plain(self.hwnd, &a.path, (28.0 * app().scale).ceil() as i32);
+                None
+            });
+        }
     }
 
     /// Opens the Wi-Fi list in the place of everything else, or goes back.
@@ -356,6 +408,12 @@ impl Control {
     }
 
     fn set(&self, p: Part, v: u32) {
+        if let Mix(mixer::Spot::App(i)) = p {
+            if self.mix.borrow_mut().as_mut().is_some_and(|m| m.set(i, v)) {
+                let _ = self.render();
+            }
+            return;
+        }
         let mut s = self.shown.borrow_mut();
         let sound = Some((v, v == 0 && s.sound.is_some_and(|s| s.1))); // any sound at all also ends a mute
         match p {
@@ -401,6 +459,7 @@ impl Control {
         let now = match p {
             Display => self.shown.borrow().screen,
             Clear => self.shown.borrow().glass,
+            Mix(mixer::Spot::App(i)) => self.mix.borrow().as_ref().and_then(|m| m.apps.get(i)).map(|a| a.level),
             _ => self.shown.borrow().sound.map(|s| if s.1 { 0 } else { s.0 }),
         };
         if let Some(now) = now {
@@ -434,25 +493,28 @@ impl Control {
             }
             WifiMore if self.shown.borrow().radios.as_ref().is_some_and(|r| r.wifi.is_some()) => return self.turn(true),
             Wlan(Spot::Back) => return self.turn(false),
+            Apps => return self.turn_mix(true),
+            Mix(mixer::Spot::Back) => return self.turn_mix(false),
             Wlan(Spot::Switch) => {
                 self.switch(Kind::Wifi);
                 let _ = self.fit();
                 return;
             }
             Wlan(Spot::Net(i)) => return self.near(i).map_or((), |n| self.join(n)),
-            WifiMore | BluetoothMore | Settings | More | Wlan(Spot::Location | Spot::Settings) => {
+            WifiMore | BluetoothMore | Settings | More | Mix(mixer::Spot::Settings) | Wlan(Spot::Location | Spot::Settings) => {
                 self.close();
                 match p {
                     WifiMore => apps::open("ms-availablenetworks:"),
                     BluetoothMore => apps::open("ms-settings:bluetooth"),
                     Settings => crate::settings::open(0),
                     Wlan(Spot::Location) => apps::open("ms-settings:privacy-location"),
+                    Mix(_) => apps::open("ms-settings:apps-volume"),
                     Wlan(_) => apps::open("ms-settings:network-wifi"),
                     _ => drop(crate::bar::win_combo(b'A')), // Windows' own panel
                 }
                 return;
             }
-            Display | Sound | Clear => return,
+            Display | Sound | Clear | Mix(mixer::Spot::App(_)) => return,
         }
         let _ = self.render();
     }
@@ -460,6 +522,9 @@ impl Control {
     fn render(&self) -> Result<()> {
         if self.list.get() {
             return self.render_list();
+        }
+        if self.mix.borrow().is_some() {
+            return self.render_mix();
         }
         let a = app();
         let s = a.scale;
@@ -554,6 +619,16 @@ impl Control {
             ] {
                 let Some(t) = at(p) else { continue };
                 let y = t.bottom - 21.0;
+                if p == Sound {
+                    // The arrow behind the name leads to the volume of each app.
+                    let x = t.left + 17.0 + text_width(&a.gfx, &name, label)? / s + 9.0;
+                    if hot(Apps) {
+                        rt.FillRoundedRectangle(&round(rect(t.left + 9.0, t.top + 7.0, x + 13.0, t.top + 29.0), 11.0), &warm);
+                    }
+                    let line = |b: f32| rt.DrawLine(Vector2 { X: x * s, Y: (t.top + 18.5 + b) * s }, Vector2 { X: (x + 4.0) * s, Y: (t.top + 18.5) * s }, &soft, 1.6 * s, None);
+                    line(-4.0);
+                    line(4.0);
+                }
                 text(rt, &name, label, big(rect(t.left + 17.0, t.top + 9.0, t.right - 70.0, t.top + 28.0)), &ink, Align::Left);
                 let muted = p == Sound && sound.1;
                 if hot(p) || muted {
@@ -567,17 +642,13 @@ impl Control {
                 }
                 sign(rt, low, big(rect(t.left + 15.0, y - 10.0, t.left + 31.0, y + 10.0)), 15.0 * s, &ink)?;
                 sign(rt, high, big(rect(t.right - 32.0, y - 10.0, t.right - 14.0, y + 10.0)), 16.0 * s, &ink)?;
-                let (l, r) = (t.left + TRACK, t.right - TRACK);
+                let (l, r) = track(p, &t);
                 rt.FillRoundedRectangle(&round(rect(l, y - 2.4, r, y + 2.4), 2.4), &off);
                 if v > 0 {
                     rt.FillRoundedRectangle(&round(rect(l, y - 2.4, l + ((r - l) * v as f32 / 100.0).max(4.8), y + 2.4), 2.4), if light { &accent } else { &white });
                 }
                 if hot(p) {
-                    let x = l + KNOB / 2.0 + (r - l - KNOB) * v as f32 / 100.0;
-                    let knob = |o: f32, d: f32| round(rect(x - KNOB / 2.0 - o, y - 7.0 - o + d, x + KNOB / 2.0 + o, y + 7.0 + o + d), 7.0 + o);
-                    rt.FillRoundedRectangle(&knob(1.0, 1.0), &brush(rt, rgba(0.0, 0.0, 0.0, 0.12))?);
-                    rt.FillRoundedRectangle(&knob(0.4, 0.4), &brush(rt, rgba(0.0, 0.0, 0.0, 0.18))?);
-                    rt.FillRoundedRectangle(&knob(0.0, 0.0), &white);
+                    mixer::knob(rt, l, r, y, v, s)?;
                 }
             }
             if let Some(m) = at(More) {
@@ -597,6 +668,21 @@ impl Control {
     }
 
     fn render_list(&self) -> Result<()> {
+        let spot = |p: Option<Part>| if let Some(Wlan(s)) = p { Some(s) } else { None };
+        let (hot, focus) = (spot(self.pressed.get().or(self.hover.get())), spot(self.focus.get()));
+        self.render_page(|rt, light| self.with_list(|l| l.draw(rt, &app().gfx, W, app().scale, light, hot, focus)))
+    }
+
+    fn render_mix(&self) -> Result<()> {
+        let spot = |p: Option<Part>| if let Some(Mix(s)) = p { Some(s) } else { None };
+        let (hot, focus) = (spot(self.pressed.get().or(self.hover.get())), spot(self.focus.get()));
+        let mix = self.mix.borrow();
+        let Some(m) = mix.as_ref() else { return Ok(()) };
+        self.render_page(|rt, light| m.view().draw(rt, &app().gfx, W, app().scale, light, &self.icons.borrow(), hot, focus))
+    }
+
+    /// One piece of glass with this on it.
+    fn render_page(&self, page: impl FnOnce(&ID2D1RenderTarget, bool) -> Result<()>) -> Result<()> {
         let a = app();
         let surf = self.surf.borrow();
         let Some(surf) = surf.as_ref() else { return Ok(()) };
@@ -604,11 +690,10 @@ impl Control {
         let (w, h) = ((W * a.scale).round(), (self.layout().1 * a.scale).round());
         let k = (a.corner() * 1.2).min(32.0 * a.scale);
         self.glass.panes(&[(rect(0.0, 0.0, w, h), k)], false)?;
-        let spot = |p: Option<Part>| if let Some(Wlan(s)) = p { Some(s) } else { None };
         surf.draw(|rt| {
             unsafe { rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(0.0, 0.0, w, h), radiusX: k, radiusY: k }, &brush(rt, rgba(0.5, 0.5, 0.5, 0.012))?) };
             panel_edge(rt, w, h, k, light)?;
-            self.with_list(|l| l.draw(rt, &a.gfx, W, a.scale, light, spot(self.pressed.get().or(self.hover.get())), spot(self.focus.get())))
+            page(rt, light)
         })?;
         let (x, y) = self.pos.get();
         surf.present(x, y, 255)
@@ -616,6 +701,13 @@ impl Control {
 
     /// Moves the list by so many lines.
     fn scroll(&self, by: i32) {
+        if let Some(m) = self.mix.borrow_mut().as_mut() {
+            m.first = (m.first as i32 + by.signum()).clamp(0, m.view().end() as i32) as usize;
+        }
+        if self.mix.borrow().is_some() {
+            let _ = self.render();
+            return;
+        }
         let to = (self.first.get() as i32 + by).clamp(0, self.with_list(|l| l.end()) as i32) as usize;
         if self.first.replace(to) != to {
             let _ = self.fit();
@@ -634,13 +726,13 @@ impl Control {
     fn part_at(&self, x: i32, y: i32) -> (Option<Part>, f32) {
         let s = app().scale;
         let (x, y) = (x as f32 / s, y as f32 / s);
-        let p = self.layout().0.into_iter().find(|(p, r)| x >= r.left && x < r.right && y >= if p.slides() { r.bottom - 36.0 } else { r.top } && y < r.bottom);
+        let p = self.layout().0.into_iter().find(|(p, r)| x >= r.left && x < r.right && y >= if p.slides() { r.bottom - SLIDER } else { r.top } && y < r.bottom);
         (p.map(|p| p.0), x)
     }
 
     fn drag(&self, p: Part, x: f32) {
         if let Some(t) = self.layout().0.iter().find(|i| i.0 == p) {
-            self.set(p, value(x, &t.1));
+            self.set(p, value(x, track(p, &t.1)));
         }
     }
 
@@ -650,8 +742,9 @@ impl Control {
         let back = k == VK_UP || k == VK_LEFT || k == VK_TAB && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         match (k, self.focus.get()) {
             (VK_ESCAPE, _) if self.list.get() => self.turn(false),
+            (VK_ESCAPE, _) if self.mix.borrow().is_some() => self.turn_mix(false),
             (VK_ESCAPE, _) => self.close(),
-            (VK_NEXT | VK_PRIOR, _) if self.list.get() => self.scroll(if k == VK_NEXT { 6 } else { -6 }),
+            (VK_NEXT | VK_PRIOR, _) if self.list.get() || self.mix.borrow().is_some() => self.scroll(if k == VK_NEXT { 6 } else { -6 }),
             (VK_LEFT | VK_RIGHT, Some(p)) if p.slides() => self.step(p, if back { -5 } else { 5 }),
             (VK_SPACE | VK_RETURN, Some(p)) => self.run(p),
             (VK_TAB | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT, _) => {
@@ -678,6 +771,9 @@ impl Control {
             "open={} list={} waiting={} dark={} hiding={} screen={:?} sound={:?} glass={:?} radios={:?} focus={:?}\n",
             self.open.get(), self.list.get(), self.waiting.get(), now.dark, now.hiding, now.screen, now.sound, now.glass, now.radios, self.focus.get()
         );
+        for a in self.mix.borrow().iter().flat_map(|m| &m.apps) {
+            t += &format!("app {}% {}\n", a.level, a.name);
+        }
         for (p, r) in self.layout().0 {
             t += &format!("{p:?} {} {} {} {}\n", x + (r.left * s) as i32, y + (r.top * s) as i32, x + (r.right * s) as i32, y + (r.bottom * s) as i32);
         }
@@ -738,6 +834,17 @@ impl Win for Control {
                 let (x, y) = self.pos.get(); // the wheel reports a place on the screen
                 if let Some(p) = self.part_at(lo(l) - x, hi(l) - y).0.filter(|p| p.slides()) {
                     self.step(p, if (w.0 >> 16) as i16 > 0 { 4 } else { -4 });
+                } else if self.mix.borrow().is_some() {
+                    self.scroll(if (w.0 >> 16) as i16 > 0 { -1 } else { 1 });
+                }
+            }
+            icons::LOADED => {
+                let (id, _, px) = icons::plain(l);
+                if let Some(i) = self.icons.borrow_mut().get_mut(&id) {
+                    *i = px;
+                }
+                if self.mix.borrow().is_some() {
+                    let _ = self.render();
                 }
             }
             WM_KEYDOWN => return self.key(VIRTUAL_KEY(w.0 as u16)).then_some(LRESULT(0)),
@@ -756,10 +863,14 @@ mod tests {
         for n in 0..8 {
             let (screen, sound, glass) = (n & 1 != 0, n & 2 != 0, n & 4 != 0);
             let (v, h) = layout(screen, sound, glass);
-            assert_eq!(v.len(), 8 + screen as usize + sound as usize + glass as usize);
+            assert_eq!(v.len(), 8 + screen as usize + 2 * sound as usize + glass as usize);
             for (i, (p, a)) in v.iter().enumerate() {
                 assert!(a.left >= 0.0 && a.right <= W && a.top >= 0.0 && a.bottom <= h, "{p:?} is outside");
                 for (q, b) in &v[i + 1..] {
+                    if (*p, *q) == (Sound, Apps) {
+                        assert!(b.bottom <= a.bottom - SLIDER, "the slider is free");
+                        continue;
+                    }
                     assert!(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, "{p:?} overlaps {q:?}");
                 }
             }
@@ -768,9 +879,9 @@ mod tests {
 
     #[test]
     fn sliders_reach_both_ends() {
-        let t = rect(0.0, 0.0, W, ONE);
-        assert_eq!((value(0.0, &t), value(W / 2.0, &t), value(W, &t)), (0, 50, 100));
-        let all: std::collections::HashSet<u32> = (0..2 * W as i32).map(|x| value(x as f32 / 2.0, &t)).collect();
+        let t = track(Sound, &rect(0.0, 0.0, W, ONE));
+        assert_eq!((value(0.0, t), value(W / 2.0, t), value(W, t)), (0, 50, 100));
+        let all: std::collections::HashSet<u32> = (0..2 * W as i32).map(|x| value(x as f32 / 2.0, t)).collect();
         assert_eq!(all.len(), 101, "every percent can be chosen");
     }
 }
