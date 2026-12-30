@@ -20,6 +20,7 @@ mod edge;
 mod explorer;
 mod extras;
 mod field;
+mod everywhere;
 mod files;
 mod disk;
 mod find;
@@ -224,6 +225,12 @@ fn relayout() {
 }
 
 /// Reads the settings file again and rebuilds everything that depends on it.
+/// Folders of other programs open in Files only when ours do, and the user wants it.
+fn follow_folders() {
+    let c = app().cfg();
+    everywhere::apply(c.b("files.standard", false) && c.b("files.everywhere", false));
+}
+
 pub fn apply_settings() {
     *app().cfg.borrow_mut() = Rc::new(cfg::Cfg::load());
     app().gfx.use_font(&app().cfg().s("look.font", "Inter"));
@@ -232,6 +239,7 @@ pub fn apply_settings() {
     switcher::apply();
     banner::apply();
     game::apply();
+    follow_folders();
     relayout();
 }
 
@@ -590,6 +598,7 @@ fn run() -> Result<i32> {
         load_catalog(main);
         lock::tidy();
         lock::follow();
+        follow_folders();
         hush::restore(); // in case the last copy could not
         game::restore();
         banner::apply();
@@ -666,9 +675,11 @@ fn main() -> Result<()> {
             Some("lock-picture") => return lock::set(), // the same, see lock.rs
             Some("folder-ask") => return stack::choose(), // the same, see stack.rs
             Some("lock-restore") => return lock::restore(),
+            Some("folders-restore") => return Ok(everywhere::apply(false)), // before Lumra is removed
             Some("activity") => return activity::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
             Some("preview") => return preview::run(args.get(1).map(String::as_str)),
-            Some("files") => return browse::run(args.get(1).map(Into::into)),
+            Some("files") => return browse::run(args.get(1).map(Into::into), false),
+            Some("folder") => return browse::run(args.get(1).map(|a| everywhere::folder(a).into()), true), // Windows asks for it, see everywhere.rs
             Some("settings") => return settings::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
             Some("/s" | "/S") => return curtain::run(), // Windows starts a screen saver like this
             _ => {}

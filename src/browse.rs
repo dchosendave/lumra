@@ -3,6 +3,7 @@ use crate::{
     app::app,
     apps, cfg,
     deeds::{self, Clip, Done, Plan, Thing, Undo, What},
+    everywhere,
     explorer::{self, Drops, Goal, How, More},
     field::{Did, Field},
     files::*,
@@ -38,6 +39,7 @@ const CHANGED: u32 = WM_APP + 22; // something happened in the folder
 const IMAGE: u32 = WM_APP + 23;
 const DRIVES: u32 = WM_APP + 24;
 const TICK: u32 = WM_APP + 25; // the folder is scrolling
+const CHOOSE: u32 = WM_APP + 27; // another program showed files in this folder
 const DONE: u32 = WM_APP + 26; // what was asked for was done, or not
 // timers
 const NOTE: usize = 1;
@@ -45,6 +47,7 @@ const AGAIN: usize = 2;
 const SEARCH: usize = 3;
 const BAND: usize = 4;
 const DRAW: usize = 5;
+const LISTED: usize = 7;
 const STICKS: usize = 6;
 
 /// What the mouse holds down.
@@ -92,6 +95,7 @@ struct Browse {
     peek: OnceCell<Rc<Peek>>, // Quick Look
     dragged: RefCell<Vec<Thing>>, // on their way out of this window
     more: RefCell<Option<Rc<More>>>, // Windows' own menu, while it is open
+    listed: RefCell<Option<everywhere::Listed>>, // for "Show in folder" of other programs
 }
 
 /// How the last window looked, for the next one.
@@ -318,6 +322,15 @@ impl Browse {
         self.goal.set(self.goal.get().clamp(0.0, v.end()));
         drop(v);
         let _ = self.render();
+    }
+
+    /// Another program wants these to be seen.
+    fn show_these(&self, choose: Vec<OsString>) {
+        *self.then.borrow_mut() = Some(Then { choose, scroll: None, rename: false });
+        if !self.asked.get() {
+            self.choose_then();
+            let _ = self.render();
+        }
     }
 
     fn choose_then(&self) {
@@ -1374,6 +1387,7 @@ impl Win for Shell {
                     me.pics.icon(l);
                     me.soon();
                 }
+                CHOOSE => me.show_these(*Box::from_raw(l.0 as *mut Vec<OsString>)),
                 DONE => me.done(*Box::from_raw(l.0 as *mut Done)),
                 DRIVES => {
                     me.sidebar(&Box::from_raw(l.0 as *mut Vec<Drive>));
@@ -1389,6 +1403,7 @@ impl Win for Shell {
                         }
                         AGAIN => me.again(),
                         STICKS => me.look_at_drives(),
+                        LISTED => drop(me.listed.take()),
                         DRAW => {
                             me.due.set(false);
                             let _ = me.render();
@@ -1506,7 +1521,8 @@ impl Win for Shell {
 }
 
 /// The whole program behind "lumra files [folder]". A file is shown in its folder.
-pub fn run(what: Option<PathBuf>) -> Result<()> {
+/// Shows a folder, or a file in its folder. `asked`: another program did, and may still say which files it means.
+pub fn run(what: Option<PathBuf>, asked: bool) -> Result<()> {
     let past = Past::read(&std::fs::read_to_string(past_file()).unwrap_or_default());
     let s = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
     let room = |i| unsafe { GetSystemMetrics(i) } as f32 / s;
@@ -1539,6 +1555,7 @@ pub fn run(what: Option<PathBuf>) -> Result<()> {
         peek: Default::default(),
         dragged: Default::default(),
         more: Default::default(),
+        listed: Default::default(),
         frame,
     });
     app().tint(&me.frame.glass)?;
@@ -1548,12 +1565,17 @@ pub fn run(what: Option<PathBuf>) -> Result<()> {
     if what.is_file() {
         me.enter(Place::Dir(what.parent().unwrap_or(&what).into()), what.file_name().map(Into::into).into_iter().collect(), None);
     } else {
-        me.enter(Place::Dir(what), vec![], None);
+        me.enter(Place::Dir(what.clone()), vec![], None);
     }
     me.look_at_drives();
     attach(h, Rc::new(Shell(me.clone())));
     let _ = explorer::accept(h, Rc::new(Hand(me.clone())));
+    if asked {
+        *me.listed.borrow_mut() = everywhere::list(h, CHOOSE, &what).ok();
+        me.timer(LISTED, 10_000);
+    }
     me.frame.run();
+    drop(me.listed.take());
     let _ = unsafe { windows::Win32::System::Ole::RevokeDragDrop(h) };
     std::process::exit(0)
 }

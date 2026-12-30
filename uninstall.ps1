@@ -3,7 +3,7 @@ param([switch]$All)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\tools\common.ps1"
 Stop-Shell
-if (Test-Path $Exe) { Start-Process $Exe restore -Wait; Start-Process $Exe lock-restore -Wait }   # makes sure the Windows taskbar, Windows' own banners and the lock screen picture are back
+if (Test-Path $Exe) { Start-Process $Exe restore -Wait; Start-Process $Exe lock-restore -Wait; Start-Process $Exe folders-restore -Wait }   # makes sure the Windows taskbar, Windows' own banners and the lock screen picture are back, and folders open in File Explorer
 Remove-ItemProperty $RunKey 'Lumra' -ErrorAction SilentlyContinue
 [void](& "$PSScriptRoot\tools\start-menu.ps1" -Remove)
 if (Test-Path $Before) {

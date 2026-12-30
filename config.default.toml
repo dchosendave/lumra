@@ -66,6 +66,7 @@ slow = ""               # programs that run slower meanwhile, such as "msedge.ex
 
 [files]
 standard = false        # true = Windows+E, search, the Dock and the Go menu open folders in Files. File Explorer stays for all other programs
+everywhere = false      # true = also folders that other programs open, such as "Show in folder" in a browser. Needs standard. false puts Windows back as it was
 
 [overview]
 enabled = true          # Windows+Tab shows all open windows at once. false gives Windows' own view back

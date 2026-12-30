@@ -217,7 +217,10 @@ static PAGES: [Page; 9] = [
                 Row { key: "overview.enabled", label: "Windows + Tab shows all windows", note: "With your desktops at the top", kind: Switch(true), needs: "" },
                 row("search.windows_key", "The Windows key opens", Pick("apps", &[("apps", "All apps"), ("search", "Search"), ("start", "Windows' Start menu")])),
             ],
-            &[Row { key: "files.standard", label: "Open folders in Files", note: "Windows + E, and folders in search, the Dock and the menu bar", kind: Switch(false), needs: "" }],
+            &[
+                Row { key: "files.standard", label: "Open folders in Files", note: "Windows + E, and folders in search, the Dock and the menu bar", kind: Switch(false), needs: "" },
+                Row { key: "files.everywhere", label: "Folders of other apps too", note: "Such as \u{201c}Show in folder\u{201d} in a browser", kind: Switch(false), needs: "files.standard" },
+            ],
             &[Row { key: "switcher.fullscreen", label: "In full-screen apps and games too", note: "Anti-cheat programs may not like the keyboard hook it needs", kind: Switch(false), needs: "" }],
         ],
     },
