@@ -33,6 +33,7 @@ mod glass;
 mod hush;
 mod icons;
 mod island;
+mod jumps;
 mod curtain;
 mod lock;
 mod media;

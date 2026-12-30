@@ -8,6 +8,8 @@ Everything Lumra does, and how to change it. The short version is in the [README
 - **What you copied**: switch on "Remember what I copied" in Desktop Settings > Search. Then the round button beside the empty search box, Ctrl+4, the right arrow or **Alt+Shift+V** shows the texts and files you copied in the last 8 hours, up to 50. Type to find one. Enter or a click pastes it into the window you came from, Ctrl+Enter only copies it, Delete forgets it, and the last line forgets all. Pictures are not kept.
 - **Alt+A**, or the colourful first dock icon, shows all apps.
 - Click a dock icon to open, switch to or minimise an app. Right-click for its windows and to quit it.
+- **Shortcuts of an app**: the right-click menu has what the app itself offers, such as **New private window** in a browser or the last folders of an editor. `shortcuts = false` under `[dock]` leaves them out. Store apps that keep theirs in another way show none.
+- **Open files with an app**: drag them from anywhere onto its icon. That works for programs with an .exe file, not for Store apps.
 - **All windows of one app**: click the icon of the app in front when it has several windows, or right-click it and choose **Show All Windows**. They spread out side by side, minimised ones as well, and the windows of other apps fade out. Click one, or choose with the arrows and Enter. Escape, a click between them or on the icon again goes back.
 - An icon hops until its app is open. A minimised window bends into its icon and comes back out of it, like the genie on a Mac. Click the icon again on the way to turn it round. `minimize = "scale"` or Settings > Dock gives the simpler way back.
 - A **grey dot** under an icon: the app has no window any more, but still runs, as chat programs do. Right-click it and choose **Stop Running in Background** to end it. It is asked in the way Windows asks when you sign out, and ended after two seconds if it is still there.
@@ -70,6 +72,7 @@ Everything is kept in one text file, `%USERPROFILE%\.config\lumra\config.toml`. 
 | `dock.size`, `dock.magnify`, `dock.gap` | icon size, growth under the mouse, space to the edge of the screen |
 | `dock.autohide`, `dock.autohide_delay` | slide away when not used, and how long the mouse rests at the dock's edge to bring it back |
 | `dock.icon_plates`, `dock.hide_windows_taskbar` | behaviour |
+| `dock.shortcuts` | what an app offers itself, in its right-click menu |
 | `dock.background` | a grey dot under apps that go on running after their last window closed |
 | `switcher.enabled` | `false` gives Windows' own Alt+Tab back |
 | `files.standard` | `true` opens folders in Files from Windows+E, search, the Dock and the Go menu |

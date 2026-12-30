@@ -10,6 +10,7 @@ use crate::{
     gfx::*,
     glass::Glass,
     icons::{self, APPS, BIN, Icons},
+    jumps,
     menu::{At, Item},
     pace::Pace,
     side::{Floor, SIDES, Side, whole},
@@ -229,25 +230,41 @@ impl Art {
     }
 }
 
-/// Folders can be dragged into the dock, to stay there.
-struct Landing(Rc<Dock>);
+/// Folders can be dragged into the dock, to stay there, and files onto an app, which opens them.
+struct Landing(Rc<Dock>, RefCell<Option<Entry>>);
+
+impl Landing {
+    /// Only folders stay in the dock.
+    fn keeps(&self, files: &[PathBuf]) -> bool {
+        files.iter().all(|f| f.is_dir())
+    }
+}
 
 impl Drops for Landing {
     fn over(&self, files: &[PathBuf], x: i32, y: i32) -> Option<Goal> {
         let d = &self.0;
         let (x, up) = d.floor.get().back(x as f32, y as f32);
-        if up > d.reach() || !files.iter().all(|f| f.is_dir()) {
+        self.1.take();
+        if up > d.reach() {
             return None;
         }
         d.real.set(false); // Windows does not send the mouse here while something is dragged
         d.moved(x);
+        if !self.keeps(files) {
+            let app = d.hit().and_then(|i| d.tiles.borrow().get(i).map(|t| t.entry.clone())).filter(apps::takes)?;
+            *self.1.borrow_mut() = Some(app);
+        }
         Some(Goal::Sidebar)
     }
     fn left(&self) {
         self.0.left_alone();
     }
     fn dropped(&self, files: Vec<PathBuf>, _: Goal, _: How, _: Option<(i32, i32, bool)>) {
-        files.iter().for_each(|f| stack::add(f));
+        match self.1.take() {
+            Some(app) => apps::open_with(&app, &files),
+            None if self.keeps(&files) => files.iter().for_each(|f| stack::add(f)),
+            None => {}
+        }
         self.0.left_alone();
     }
 }
@@ -527,7 +544,7 @@ impl Dock {
         });
         d.glass.let_through()?; // its window is as long as the screen and as deep as the largest icon
         attach(hwnd, d.clone());
-        let _ = explorer::accept(hwnd, Rc::new(Landing(d.clone())));
+        let _ = explorer::accept(hwnd, Rc::new(Landing(d.clone(), Default::default())));
         let _ = explorer::accept(d.edge.hwnd, Rc::new(Wake(d.clone())));
         Ok(d)
     }
@@ -1317,6 +1334,22 @@ impl Dock {
         a.menu().show(beside(self.floor.get(), self.aim.get(), z.gap + z.plate() + 8.0 * a.scale), v)
     }
 
+    /// What the app itself offers, see jumps.rs.
+    fn jumps(&self, t: &Tile) -> Vec<Item> {
+        if !app().cfg().b("dock.shortcuts", true) {
+            return vec![];
+        }
+        let own: Vec<String> = [t.entry.id.clone()].into_iter().chain(t.wins.first().and_then(|h| apps::id_of(*h))).collect();
+        let mut v = vec![];
+        for g in jumps::of(own.iter().map(String::as_str)) {
+            if !g.name.is_empty() {
+                v.extend([Item::line(), Item::info(&g.name, "")]);
+            }
+            v.extend(g.all.into_iter().map(|j| Item::new(&j.name.clone(), move || j.run())));
+        }
+        v
+    }
+
     pub fn context(&self, i: usize) -> Result<()> {
         let (a, z) = (app(), self.size());
         let tiles = self.tiles.borrow();
@@ -1347,7 +1380,15 @@ impl Dock {
             v.extend(stack::menu(p));
         } else {
             let o = id.clone();
-            v.push(Item::new(if t.wins.is_empty() { "Open" } else { "New Window" }, move || apps::open(&o)));
+            let theirs = self.jumps(t);
+            let has = |n: &str| theirs.iter().any(|i| i.label.eq_ignore_ascii_case(n));
+            if t.wins.is_empty() || !has("New Window") {
+                v.push(Item::new(if t.wins.is_empty() { "Open" } else { "New Window" }, move || apps::open(&o)));
+            }
+            if !theirs.is_empty() {
+                v.extend(theirs);
+                v.push(Item::line());
+            }
             let (p, on) = (id.clone(), t.pinned);
             v.push(Item::new("Keep in Dock", move || {
                 pin(&p, !on);

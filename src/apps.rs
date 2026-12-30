@@ -112,6 +112,11 @@ fn me() -> Option<String> {
     std::env::current_exe().ok().map(|p| p.to_string_lossy().to_lowercase())
 }
 
+/// The id a window gives itself, when it has one.
+pub fn id_of(h: HWND) -> Option<String> {
+    identity(h).0
+}
+
 fn identity(h: HWND) -> (Option<String>, Option<String>) {
     unsafe {
         let mut id = SHGetPropertyStoreForWindow::<IPropertyStore>(h)
@@ -172,6 +177,36 @@ pub fn windows() -> Vec<HWND> {
     let mut v: Vec<HWND> = vec![];
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize)) };
     v
+}
+
+/// Whether files can be handed to this app: only to a program with a file of its own, which gets them as Windows' taskbar
+/// would do it. What stands in for another program, such as an updater, could not pass them on.
+pub fn takes(e: &Entry) -> bool {
+    let file = e.target.rsplit('\\').next().unwrap_or_default();
+    let not = ["explorer.exe", "update.exe", "rundll32.exe", "msiexec.exe", "mmc.exe", "control.exe", "cmd.exe"];
+    match own::by_id(&e.id) {
+        Some(o) => o.id == own::PREVIEW.id,
+        None => file.ends_with(".exe") && !file.ends_with("_proxy.exe") && !not.contains(&file),
+    }
+}
+
+/// Opens files with this app.
+pub fn open_with(e: &Entry, files: &[std::path::PathBuf]) {
+    if crate::deeds::only_told(&format!("Open {files:?} with {}", e.name)) {
+        return;
+    }
+    if own::by_id(&e.id).is_some() {
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        if let Ok(me) = std::env::current_exe() {
+            for f in files.iter().take(10) {
+                let _ = std::process::Command::new(&me).arg(own::PREVIEW.word).arg(f).spawn();
+            }
+        }
+        return;
+    }
+    // A name can hold no quotation mark, and one of a file does not end with a backslash.
+    let args: Vec<String> = files.iter().take(100).map(|f| format!("\"{}\"", f.display())).collect();
+    run(&e.target, &args.join(" "));
 }
 
 pub fn activate(h: HWND) {
@@ -286,5 +321,19 @@ unsafe fn pixels(bmp: HBITMAP) -> Option<Pixels> {
 pub fn run(exe: &str, args: &str) {
     unsafe {
         ShellExecuteW(None, w!("open"), PCWSTR(wide(exe).as_ptr()), PCWSTR(wide(args).as_ptr()), None, SW_SHOWNORMAL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_takes_files() {
+        let e = |id: &str, target: &str| Entry { name: String::new(), id: id.into(), target: target.into() };
+        assert!(takes(&e("Microsoft.VisualStudioCode", "c:\\x\\code.exe")) && takes(&e(own::PREVIEW.id, "c:\\x\\lumra.exe")));
+        for (id, target) in [("store!app", ""), ("web", "c:\\x\\chrome_proxy.exe"), ("chat", "c:\\x\\update.exe"), ("manual", "c:\\x\\a.pdf"), ("e", "c:\\windows\\explorer.exe"), (own::SETTINGS.id, "c:\\x\\lumra.exe")] {
+            assert!(!takes(&e(id, target)), "{id}");
+        }
     }
 }
