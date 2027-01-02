@@ -282,6 +282,11 @@ fn strongest(px: &[u8]) -> [f32; 3] {
     c.map(|v| 0.18 + 0.82 * v / hi)
 }
 
+/// Whether the bars are drawn again and again: only while something plays and they can be seen.
+fn moves(playing: bool, bars: bool, covered: bool) -> bool {
+    playing && bars && !covered
+}
+
 /// How high the bars stand at a moment, 0 to 1. Each has a rhythm of its own.
 fn bars(t: f32) -> [f32; 4] {
     [(7.3, 0.0), (9.7, 1.3), (8.1, 2.9), (11.3, 4.1)].map(|(f, p)| {
@@ -322,7 +327,7 @@ impl Island {
             timer: Default::default(),
             ring: Default::default(),
             loud: Default::default(),
-            beats: Pace::calm(hwnd, BEAT, Duration::from_millis(12)), // some 60 a second: the bars move less than a pixel each time
+            beats: Pace::calm(hwnd, BEAT, Duration::from_millis(45)), // some 20 a second, as every picture costs Windows too. An end of a bar in the pill moves about a pixel each time
             told: Default::default(),
             started: now,
         });
@@ -677,7 +682,7 @@ impl Island {
                 None => KillTimer(Some(self.hwnd), END).map_or(0, |_| 0),
             };
         }
-        self.beats.set(self.playing() && self.has_bars(s) && !self.covered.get());
+        self.beats.set(moves(self.playing(), self.has_bars(s), self.covered.get()));
         self.wind();
     }
 
@@ -1215,6 +1220,14 @@ mod tests {
             top = top.max(s.x);
         }
         assert!(s.rests(100.0) && top > 100.0 && top < 106.0, "{top}");
+    }
+
+    #[test]
+    fn the_bars_rest_when_nothing_plays_or_nobody_sees_them() {
+        assert!(moves(true, true, false));
+        assert!(!moves(false, true, false)); // paused, or no player
+        assert!(!moves(true, false, false)); // the island shows something else
+        assert!(!moves(true, true, true)); // behind a full screen
     }
 
     #[test]

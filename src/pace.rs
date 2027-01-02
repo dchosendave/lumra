@@ -45,6 +45,9 @@ impl Pace {
                 }
                 if !rest.is_zero() {
                     thread::sleep(rest);
+                    if !s.on.load(SeqCst) {
+                        continue; // stopped meanwhile
+                    }
                 }
                 let t = Instant::now();
                 let ok = unsafe { DwmFlush() }.is_ok(); // returns when Windows has just shown a picture
@@ -76,5 +79,44 @@ impl Pace {
     /// Call when a tick has been handled. Mouse input gets its turn before the next one.
     pub fn done(&self) {
         self.state.queued.store(false, SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::{
+        Win32::UI::WindowsAndMessaging::*,
+        core::w,
+    };
+
+    const TICK: u32 = WM_APP + 1;
+
+    /// A window that is never shown counts the ticks that reach it.
+    #[test]
+    fn ticks_stop_when_nothing_plays() {
+        let h = unsafe { CreateWindowExW(Default::default(), w!("STATIC"), None, WS_POPUP, 0, 0, 0, 0, None, None, None, None) }.unwrap();
+        let p = Pace::calm(h, TICK, Duration::from_millis(10));
+        let ticks = |ms| {
+            let (t, mut n, mut m) = (Instant::now(), 0, MSG::default());
+            while t.elapsed() < Duration::from_millis(ms) {
+                while unsafe { PeekMessageW(&mut m, Some(h), TICK, TICK, PM_REMOVE) }.as_bool() {
+                    n += 1;
+                    p.done();
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            n
+        };
+        assert_eq!(ticks(100), 0); // not before something plays
+        for _ in 0..2 {
+            p.set(true);
+            let n = ticks(300);
+            assert!((3..=30).contains(&n), "{n}"); // and it rests in between
+            p.set(false);
+            ticks(100); // one may still be on its way
+            assert_eq!(ticks(200), 0);
+        }
+        unsafe { DestroyWindow(h) }.unwrap();
     }
 }
